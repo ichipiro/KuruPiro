@@ -33,4 +33,12 @@ describe('sentryOptions', () => {
 
     expect(options.tracesSampleRate).toBe(0.05);
   });
+
+  it('console出力をLogsへ送る統合を含む', () => {
+    const options = sentryOptions(makeEnv());
+    const integrations = options.integrations as Array<{ name: string }>;
+
+    expect(integrations).toHaveLength(1);
+    expect(integrations[0].name).toBe('ConsoleLogs');
+  });
 });
