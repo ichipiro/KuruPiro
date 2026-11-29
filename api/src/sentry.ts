@@ -1,3 +1,4 @@
+import { consoleLoggingIntegration } from '@sentry/cloudflare';
 import type { CloudflareOptions } from '@sentry/cloudflare';
 import type { Env } from '@/types';
 
@@ -15,6 +16,10 @@ export function sentryOptions(env: Env): CloudflareOptions {
     dsn: env.SENTRY_DSN,
     environment: env.SENTRY_ENVIRONMENT ?? 'production',
     tracesSampleRate: parseTracesSampleRate(env.SENTRY_TRACES_SAMPLE_RATE),
+    // console.warn/errorをSentry Logsへ送る(障害の事後調査用)。
+    // console.logはポーラーが15秒ごとに吐く定常ログを含むため送らず、
+    // 生ログの全量はCloudflare側のWorkers Logsで見る
+    integrations: [consoleLoggingIntegration({ levels: ['warn', 'error'] })],
   };
 }
 
