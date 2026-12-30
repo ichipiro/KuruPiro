@@ -1,5 +1,6 @@
 import { FindTripsQuery } from '@/infrastructure/persistence/queries/FindTripsQuery';
 import { CachedFindTripsQuery } from '@/infrastructure/persistence/queries/CachedFindTripsQuery';
+import { D1KnownStopIds } from '@/infrastructure/persistence/queries/KnownStopIds';
 import { DrizzleStopRepository } from '@/infrastructure/persistence/repositories/DrizzleStopRepository';
 import { CachedStopNameRepository } from '@/infrastructure/persistence/repositories/CachedStopNameRepository';
 import { DrizzleRouteRepository } from '@/infrastructure/persistence/repositories/DrizzleRouteRepository';
@@ -124,7 +125,8 @@ export class ServiceFactory {
         new FindTripsQuery(this.env.DB),
         this.env.GTFS_CACHE,
         this.ctx,
-        this.env.CACHE_WRITE_DISABLED === 'true'
+        this.env.CACHE_WRITE_DISABLED === 'true',
+        new D1KnownStopIds(this.env.DB)
       );
     }
     return this.findTripsQuery;

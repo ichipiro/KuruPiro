@@ -39,12 +39,27 @@ const PAIR_KEY_PREFIX = 'pairs:v1';
 const PINNED_TTL_SECONDS = 30 * 24 * 3600;
 
 /**
- * 配信対象にする組み合わせ数の上限
+ * 配信対象にする組み合わせ数の上限（既定の組を含む）
  *
- * スクレイパー等が大量の組み合わせを記録してもKVの書き込み無料枠
- * （1,000回/日）を食い潰さないための保険。実際のフロントは数組しか使わない。
+ * KVの書き込み無料枠（1,000回/日）に収めるための上限。取り込み中は
+ * 同じUTC日に2回配信が走りうるので、上限 × PUSH_DAYS × 2 が枠に収まる値にする
+ * （50 × 8 × 2 = 800）。実際のフロントは数組しか使わない。
  */
-const MAX_PAIRS = 100;
+export const MAX_PAIRS = 50;
+
+/**
+ * 記録の有無にかかわらず、必ず配信対象の先頭に置く組み合わせ
+ *
+ * トップページ（main）とサイネージ（signageブランチ）が使う組。
+ * 記録の一覧は件数の上限で打ち切って読むため、ここに挙げた組は
+ * 一覧の並びや件数に関係なく配信されるようにする。
+ */
+export const DEFAULT_PAIRS = [
+  ['22030_2', '51240_'],
+  ['22030_2', '10_'],
+  ['24140_1', '51240_'],
+  ['24140_1', '10_'],
+];
 
 /**
  * 時刻を HH:MM:SS に正規化する（GTFSTime.toString() と同じ形）
@@ -237,17 +252,35 @@ async function listKeys(prefix, credentials, limit = Infinity) {
 /**
  * Workerが記録した「使用中の組み合わせ」を取得する
  *
+ * 既定の組（DEFAULT_PAIRS）を先頭に置き、記録された組を重複なく続ける。
+ * 合計は MAX_PAIRS 件まで。記録が上限に達して打ち切ったときは警告を出す。
+ *
  * @returns {Promise<[string, string][]>} [出発地, 目的地] の配列（上限あり）
  */
 export async function listRegisteredPairs(credentials) {
-  const keys = await listKeys(`${PAIR_KEY_PREFIX}:`, credentials, MAX_PAIRS);
-  const pairs = [];
+  const pairs = DEFAULT_PAIRS.map(([origin, destination]) => [origin, destination]);
+  const seen = new Set(pairs.map(([origin, destination]) => `${origin}:${destination}`));
+  const room = MAX_PAIRS - pairs.length;
+  // 打ち切りを検知できるよう、1件多く読む
+  const keys = await listKeys(`${PAIR_KEY_PREFIX}:`, credentials, room + seen.size + 1);
+  let truncated = false;
   for (const key of keys) {
     const parts = key.split(':');
     // pairs:v1:<origin>:<destination> 以外の形は無視する
-    if (parts.length === 4 && parts[2] && parts[3]) {
-      pairs.push([parts[2], parts[3]]);
+    if (parts.length !== 4 || !parts[2] || !parts[3]) continue;
+    const id = `${parts[2]}:${parts[3]}`;
+    if (seen.has(id)) continue;
+    if (pairs.length >= MAX_PAIRS) {
+      truncated = true;
+      break;
     }
+    seen.add(id);
+    pairs.push([parts[2], parts[3]]);
+  }
+  if (truncated) {
+    console.warn(
+      `::warning::Registered stop pairs exceed the limit (${MAX_PAIRS}). Only the first ${MAX_PAIRS} pairs (including the default pairs) are pushed.`
+    );
   }
   return pairs;
 }

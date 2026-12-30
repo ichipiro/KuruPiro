@@ -201,15 +201,11 @@ async function pushTimetables(gtfs) {
   const credentials = { accountId: ACCOUNT_ID, namespaceId: KV_NAMESPACE_ID, apiToken: API_TOKEN };
   try {
     const pairs = await listRegisteredPairs(credentials);
-    if (pairs.length === 0) {
-      console.log('No registered stop pairs found in KV. Skipping timetable push.');
-      return;
-    }
     const entries = buildTimetables(gtfs, pairs);
     await pushTimetablesToKV(entries, credentials);
     console.log(`✓ Pushed ${entries.length} timetable entries to KV for ${pairs.length} pairs.`);
   } catch (error) {
-    console.warn('Warning: KV timetable push failed (will retry on next run):', error.message);
+    console.warn('::warning::KV timetable push failed (will retry on next run):', error.message);
   }
 }
 

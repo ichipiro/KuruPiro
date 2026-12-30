@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { bodyLimit } from 'hono/body-limit';
 import * as Sentry from '@sentry/cloudflare';
 import type { Env } from '@/types';
 import { sentryOptions } from '@/sentry';
@@ -43,6 +44,13 @@ app.use('*', async (c, next) => {
   return cors({ origin: '*', exposeHeaders: REALTIME_FRESHNESS_HEADERS, maxAge: 7200 })(c, next);
 });
 app.use('*', injectServiceFactory());
+
+// バッチのボディは実利用で数百バイト。大きなボディはパースせずに413で返す
+// （onErrorを渡さないとHTTPExceptionがapp.onErrorへ流れて500になるため、ここで応答する）
+app.use(
+  '/api/trips/batch',
+  bodyLimit({ maxSize: 8 * 1024, onError: (c) => c.json({ error: 'Payload Too Large' }, 413) })
+);
 
 // ヘルスチェックエンドポイント
 app.get('/', (c) => {

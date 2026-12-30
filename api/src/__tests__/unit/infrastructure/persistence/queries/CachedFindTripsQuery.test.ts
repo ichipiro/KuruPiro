@@ -333,4 +333,65 @@ describe('CachedFindTripsQuery', () => {
 
     expect(results).toEqual(timetable);
   });
+
+  describe('停留所の存在確認', () => {
+    const unknownChecker = () => ({ hasPair: vi.fn().mockResolvedValue(false) });
+    const knownChecker = () => ({ hasPair: vi.fn().mockResolvedValue(true) });
+
+    it('存在しない停留所の組はKV・D1に問い合わせず、書き込みもしない', async () => {
+      const checker = unknownChecker();
+      const query = new CachedFindTripsQuery(inner, kv, undefined, false, checker);
+
+      const result = await query.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0);
+
+      expect(result).toEqual([]);
+      expect(checker.hasPair).toHaveBeenCalledWith(originStopId, destinationStopId);
+      expect(kv.get).not.toHaveBeenCalled();
+      expect(kv.put).not.toHaveBeenCalled();
+      expect(inner.findByStopsAndDate).not.toHaveBeenCalled();
+    });
+
+    it('存在しない停留所の組はメモリにも載せない（使われている組を押し出さない）', async () => {
+      const query = new CachedFindTripsQuery(inner, kv, undefined, false, unknownChecker());
+      await query.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0);
+
+      // 同じ組が実在するようになれば、メモリの空結果に邪魔されずに検索される
+      const later = new CachedFindTripsQuery(inner, kv, undefined, false, knownChecker());
+      const result = await later.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0);
+
+      expect(result).toEqual(timetable);
+      expect(inner.findByStopsAndDate).toHaveBeenCalledOnce();
+    });
+
+    it('実在する組は従来どおり検索し、pairsにも記録する', async () => {
+      const query = new CachedFindTripsQuery(inner, kv, undefined, false, knownChecker());
+
+      const result = await query.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0);
+
+      expect(result).toEqual(timetable);
+      expect(store.has('pairs:v1:origin_stop:dest_stop')).toBe(true);
+    });
+
+    it('メモリに載っている組では存在確認をしない', async () => {
+      await new CachedFindTripsQuery(inner, kv).findByStopsAndDate(
+        originStopId,
+        destinationStopId,
+        '20260914',
+        0
+      );
+      const checker = knownChecker();
+      const query = new CachedFindTripsQuery(inner, kv, undefined, false, checker);
+
+      await query.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0);
+
+      expect(checker.hasPair).not.toHaveBeenCalled();
+    });
+
+    it('KVが無い構成でも、存在しない組はD1に問い合わせない', async () => {
+      const query = new CachedFindTripsQuery(inner, undefined, undefined, false, unknownChecker());
+
+      expect(await query.findByStopsAndDate(originStopId, destinationStopId, '20260914', 0)).toEqual([]);
+      expect(inner.findByStopsAndDate).not.toHaveBeenCalled();
+    });
+  });
 });

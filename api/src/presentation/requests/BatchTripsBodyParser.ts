@@ -1,50 +1,22 @@
 import type { Context } from 'hono';
-import { StopId } from '@/domain/value-objects/identifiers';
 import { JSTDateTime } from '@/domain/value-objects/time';
 import { BadRequestError } from '@/presentation/errors';
+import { parseStopId, parseStopIdList, parseOptionalStopIdList } from '@/presentation/requests/stopIdInput';
 import type { BatchTripQuery } from '@/application/use-cases/BatchTripsUseCase';
 
 /**
  * 1リクエストに詰められるクエリ数の上限
  *
- * クエリごとにD1・KVアクセスが走るため、上限がないと1リクエストで
- * 無料枠を大きく消費できてしまう。実利用（サイネージは2クエリ）に
- * 余裕を持たせた値で打ち切る。
+ * クエリごとにD1・KVアクセスが走るため、実利用（サイネージは2クエリ）に
+ * 合わせた値で打ち切る。
  */
-const MAX_QUERIES = 10;
+const MAX_QUERIES = 4;
 
-/** destinationに指定できる停留所IDの最大数 */
-const MAX_STOP_IDS = 5;
+/** destinationに指定できる停留所IDの最大数（サイネージは2件）。最大 4 × 4 = 16組 */
+const MAX_DESTINATION_IDS = 4;
 
 /** viaに指定できる停留所IDの最大数 */
 const MAX_VIA_IDS = 3;
-
-function parseStopIds(value: string, name: string): StopId[] {
-  const ids = value
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  // 「destination: ","」のようにフィルタ後に空になる入力は明示的に400にする
-  if (ids.length === 0) {
-    throw new BadRequestError(`${name} must contain at least one stop id`);
-  }
-  if (ids.length > MAX_STOP_IDS) {
-    throw new BadRequestError(`${name} accepts at most ${MAX_STOP_IDS} stop ids`);
-  }
-  return ids.map((id) => StopId.fromString(id));
-}
-
-function parseVia(viaParam: string | undefined): StopId[] | undefined {
-  if (!viaParam || viaParam.trim().length === 0) return undefined;
-  const ids = viaParam
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  if (ids.length > MAX_VIA_IDS) {
-    throw new BadRequestError(`via accepts at most ${MAX_VIA_IDS} stop ids`);
-  }
-  return ids.length > 0 ? ids.map((id) => StopId.fromString(id)) : undefined;
-}
 
 function parseLimit(limit: unknown): number {
   if (limit === undefined) {
@@ -98,9 +70,13 @@ export async function parse(c: Context): Promise<BatchTripQuery[]> {
       throw new BadRequestError(`queries[${i}]: via must be a string`);
     }
     return {
-      originId: StopId.fromString(item.origin),
-      destinationIds: parseStopIds(item.destination, `queries[${i}].destination`),
-      viaIds: parseVia(item.via),
+      originId: parseStopId(item.origin, `queries[${i}].origin`),
+      destinationIds: parseStopIdList(
+        item.destination,
+        `queries[${i}].destination`,
+        MAX_DESTINATION_IDS
+      ),
+      viaIds: parseOptionalStopIdList(item.via, `queries[${i}].via`, MAX_VIA_IDS),
       limit: parseLimit(item.limit),
       currentDateTime,
     };

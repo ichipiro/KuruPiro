@@ -1,6 +1,7 @@
 import { StopId } from '@/domain/value-objects/identifiers';
 import { GTFSTime } from '@/domain/value-objects/time';
 import type { IFindTripsQuery, TripSearchResult } from '@/domain/queries';
+import type { KnownStopsChecker } from './KnownStopIds';
 
 /**
  * キャッシュに保存する形（GTFSTimeは文字列に落とす）
@@ -124,12 +125,16 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
    *   プレビューWorkerは本番KVを共有しているため、ブランチ側のバグや
    *   シリアライズ変更が本番のキャッシュを汚染しないようにする。
    *   読み取りとisolateメモリ（Worker単位で隔離される）は通常どおり動く。
+   * @param knownStops 停留所の存在確認。存在しない停留所の組み合わせは
+   *   KV・D1に問い合わせず、メモリにも載せずに空の結果を返す
+   *   （pairs記録も空の結果では行わないので、配信対象にも入らない）。
    */
   constructor(
     private readonly inner: IFindTripsQuery,
     private readonly kv?: KVNamespace,
     private readonly ctx?: ExecutionContext,
-    private readonly writesDisabled = false
+    private readonly writesDisabled = false,
+    private readonly knownStops?: KnownStopsChecker
   ) {}
 
   async findByStopsAndDate(
@@ -139,6 +144,9 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
     weekday: number
   ): Promise<TripSearchResult[]> {
     if (!this.kv) {
+      if (!(await this.isKnownPair(originStopId, destinationStopId))) {
+        return [];
+      }
       return this.inner.findByStopsAndDate(originStopId, destinationStopId, serviceDate, weekday);
     }
 
@@ -148,6 +156,11 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
     const fromMemory = memoryGet(cacheKey);
     if (fromMemory) {
       return fromMemory.map(deserialize);
+    }
+
+    // メモリに無いときだけ存在確認をする（使われている組み合わせはメモリに当たる）
+    if (!(await this.isKnownPair(originStopId, destinationStopId))) {
+      return [];
     }
 
     // 第2層: KV。読み取り失敗はキャッシュミスとして扱う
@@ -201,6 +214,11 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
     }
 
     return results;
+  }
+
+  private async isKnownPair(originStopId: StopId, destinationStopId: StopId): Promise<boolean> {
+    if (!this.knownStops) return true;
+    return this.knownStops.hasPair(originStopId, destinationStopId);
   }
 
   /**

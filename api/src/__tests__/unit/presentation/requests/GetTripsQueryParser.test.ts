@@ -53,17 +53,15 @@ describe('GetTripsQueryParser', () => {
   });
 
   describe('個数上限', () => {
-    it('origin/destinationは5件まで、超過は400', () => {
-      const five = 'a,b,c,d,e';
-      const six = 'a,b,c,d,e,f';
+    it('originは2件まで、destinationは4件まで、超過は400', () => {
       expect(() =>
-        parse(contextWithQuery({ origin: five, destination: 'x' }))
+        parse(contextWithQuery({ origin: 'a,b', destination: 'w,x,y,z' }))
       ).not.toThrow();
       expect(() =>
-        parse(contextWithQuery({ origin: six, destination: 'x' }))
+        parse(contextWithQuery({ origin: 'a,b,c', destination: 'x' }))
       ).toThrow(BadRequestError);
       expect(() =>
-        parse(contextWithQuery({ origin: 'x', destination: six }))
+        parse(contextWithQuery({ origin: 'a', destination: 'v,w,x,y,z' }))
       ).toThrow(BadRequestError);
     });
 
@@ -75,6 +73,28 @@ describe('GetTripsQueryParser', () => {
       expect(() =>
         parse(contextWithQuery({ ...base, via: 'v1,v2,v3,v4' }))
       ).toThrow(BadRequestError);
+    });
+  });
+
+  describe('停留所IDの形式', () => {
+    it('Webのトップページのリクエストをそのまま受け付ける', () => {
+      const query = parse(contextWithQuery({ origin: '22030_2,24140_1', destination: '51240_' }));
+      expect(query.originIds.map((id) => id.value)).toEqual(['22030_2', '24140_1']);
+      expect(query.destinationIds.map((id) => id.value)).toEqual(['51240_']);
+    });
+
+    it('空白区切りのIDは正規化してから検証する', () => {
+      const query = parse(contextWithQuery({ origin: '10 2', destination: '51240_' }));
+      expect(query.originIds[0].value).toBe('10_2');
+    });
+
+    it.each([
+      ['記号を含む', { origin: "22030_2'", destination: '51240_' }],
+      ['33文字以上', { origin: '1'.repeat(33), destination: '51240_' }],
+      ['destinationに不正な文字', { origin: '22030_2', destination: '51240_%' }],
+      ['viaに不正な文字', { origin: '22030_2', destination: '51240_', via: 'a/b' }],
+    ])('%sは400', (_label, params) => {
+      expect(() => parse(contextWithQuery(params))).toThrow(BadRequestError);
     });
   });
 });
