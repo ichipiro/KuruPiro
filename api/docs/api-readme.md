@@ -38,7 +38,7 @@ src/
 │   └── di/             # 依存性注入（ServiceFactory）
 │
 ├── presentation/        # プレゼンテーション層（API）
-│   ├── controllers/    # コントローラー（BusController, StopController）
+│   ├── controllers/    # コントローラー（BusController 等）
 │   └── middleware/     # ミドルウェア（DI注入, エラーハンドリング）
 │
 └── realtimeCache.ts    # Durable Object実装（リアルタイムキャッシュ）
@@ -83,21 +83,6 @@ Presentation → Application → Domain ← Infrastructure
     "trip_dest": "○○駅前"
   }
 ]
-```
-
-#### `GET /api/stop/:stop_id/name`
-
-停留所名を取得します。
-
-**パラメータ:**
-- `stop_id` (required): 停留所ID
-
-**レスポンス例:**
-```json
-{
-  "stop_id": "stop_001",
-  "name": "東京駅八重洲口"
-}
 ```
 
 #### `GET /`

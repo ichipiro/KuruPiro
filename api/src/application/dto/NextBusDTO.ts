@@ -63,21 +63,6 @@ export interface NextBusDTO {
 }
 
 /**
- * 停留所情報のDTO
- */
-export interface StopDTO {
-  /**
-   * 停留所ID
-   */
-  stopId: string;
-
-  /**
-   * 停留所名（存在しない場合は null）
-   */
-  stopName: string | null;
-}
-
-/**
  * トリップ情報のDTO（詳細情報用）
  */
 export interface TripDTO {

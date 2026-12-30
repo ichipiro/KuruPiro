@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Hono } from 'hono';
 import { BusController } from '@/presentation/controllers';
-import { StopController } from '@/presentation/controllers';
 import { HealthController } from '@/presentation/controllers';
 import { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
 import { BadRequestError } from '@/presentation/errors';
@@ -70,12 +69,6 @@ describe('Controllers Integration Tests', () => {
       }),
       getBatchTripsUseCase: vi.fn().mockReturnValue({
         execute: vi.fn().mockResolvedValue([[singleBus]]),
-      }),
-      getGetStopNameUseCase: vi.fn().mockReturnValue({
-        execute: vi.fn().mockResolvedValue({
-          stopId: 'test_stop',
-          stopName: '東京駅',
-        }),
       }),
       getGetRealtimeFreshnessUseCase: vi.fn().mockReturnValue({
         execute: vi.fn().mockResolvedValue(null),
@@ -386,66 +379,6 @@ describe('Controllers Integration Tests', () => {
     });
   });
 
-  describe('StopController', () => {
-    describe('getStopInfo', () => {
-      it('should return stop info successfully', async () => {
-        app.get('/api/stops/:stop_id', async (c) => {
-          c.set('factory', mockFactory);
-          return await StopController.getStopInfo(c);
-        });
-
-        const response = await app.request('/api/stops/test_stop');
-        expect(response.status).toBe(200);
-
-        const data = (await response.json()) as any;
-        expect(data).toMatchObject({
-          stop_id: 'test_stop',
-          name: '東京駅',
-        });
-      });
-
-      it('should return null for non-existent stop', async () => {
-        mockFactory = {
-          getGetStopNameUseCase: vi.fn().mockReturnValue({
-            execute: vi.fn().mockResolvedValue({ stopId: 'unknown', stopName: null }),
-          }),
-        } as any;
-
-        app.get('/api/stops/:stop_id', async (c) => {
-          c.set('factory', mockFactory);
-          return await StopController.getStopInfo(c);
-        });
-
-        const response = await app.request('/api/stops/unknown');
-        expect(response.status).toBe(200);
-
-        const data = (await response.json()) as any;
-        expect(data).toMatchObject({
-          stop_id: 'unknown',
-          name: null,
-        });
-      });
-
-      it('should handle use case errors gracefully', async () => {
-        mockFactory = {
-          getGetStopNameUseCase: vi.fn().mockReturnValue({
-            execute: vi.fn().mockRejectedValue(new Error('Database error')),
-          }),
-        } as any;
-
-        app.get('/api/stops/:stop_id', async (c) => {
-          c.set('factory', mockFactory);
-          return await StopController.getStopInfo(c);
-        });
-
-        const response = await app.request('/api/stops/test');
-        expect(response.status).toBe(500);
-
-        const data = (await response.json()) as any;
-        expect(data).toHaveProperty('error');
-      });
-    });
-  });
   describe('HealthController', () => {
     /** 鮮度ユースケースだけ差し替えたファクトリを作る */
     const withFreshness = (updatedAt: number | null) => {
