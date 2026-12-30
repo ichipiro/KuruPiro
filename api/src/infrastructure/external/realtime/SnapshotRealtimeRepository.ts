@@ -14,6 +14,16 @@ const FRESH_MS = 15_000;
 /** R2読み取りの上限時間。超えたら手元のキャッシュで応答する */
 const R2_TIMEOUT_MS = 2_500;
 
+/**
+ * 進行中の同期をこれ以上は待たず、共有もしない時間
+ *
+ * 正常な同期は取得と本文の読み出しにそれぞれ R2_TIMEOUT_MS を掛けるので、
+ * 長くても約 2 × R2_TIMEOUT_MS で決着する。それを過ぎても残っている進行中の
+ * 同期は決着しないものとみなし、待つ側は自分のタイマーで打ち切り、
+ * 次の同期は新しく始める。
+ */
+const SYNC_ABANDON_MS = 2 * R2_TIMEOUT_MS + 500;
+
 /** これより古いスナップショットは提供しない（誤解を招く遅延情報を出さない上限） */
 const MAX_STALE_MS = 5 * 60_000;
 
@@ -39,8 +49,14 @@ interface SnapshotCacheState {
  * ここでの保持はDOと違い実際に機能する。
  */
 let isolateCache: SnapshotCacheState | null = null;
+interface SyncInFlight {
+  promise: Promise<void>;
+  /** 同期を始めた時刻（SYNC_ABANDON_MS を過ぎたものは共有しない） */
+  startedAt: number;
+}
+
 /** 同期の単一飛行（同時リクエストが同じR2読み取りを共有する） */
-let syncInFlight: Promise<void> | null = null;
+let syncInFlight: SyncInFlight | null = null;
 
 /**
  * テスト用: isolateキャッシュを破棄する
@@ -211,14 +227,35 @@ export class SnapshotRealtimeRepository implements IRealtimeRepository {
     return Date.now() - cache.fetchedAt >= MAX_STALE_MS ? null : cache;
   }
 
-  /** R2と同期する（単一飛行） */
+  /**
+   * R2と同期する（単一飛行）
+   *
+   * 進行中の同期は同じisolateの別リクエストと共有するが、待つ側は
+   * 自分のリクエストの中で作ったタイマーで待ち時間を区切る。同期を始めた
+   * リクエストが途中で打ち切られて決着しないままになっても、待つ側は
+   * タイムアウトとして既存の退避（手元のキャッシュ / 時刻表のみ）に入り、
+   * SYNC_ABANDON_MS を過ぎた同期は捨てて新しく読み直す。
+   */
   private sync(): Promise<void> {
-    if (!syncInFlight) {
-      syncInFlight = this.readSnapshot().finally(() => {
-        syncInFlight = null;
-      });
+    const now = Date.now();
+    let entry = syncInFlight;
+    if (!entry || now - entry.startedAt >= SYNC_ABANDON_MS) {
+      const created: SyncInFlight = { promise: this.readSnapshot(), startedAt: now };
+      entry = created;
+      syncInFlight = created;
+      const settled = created.promise
+        .catch(() => undefined)
+        .finally(() => {
+          // 捨てた古い同期があとで決着しても、新しい同期の登録は消さない
+          if (syncInFlight === created) {
+            syncInFlight = null;
+          }
+        });
+      // 応答後・切断後も同期を最後まで走らせ、片付けを済ませる
+      this.executionCtx?.waitUntil(settled);
     }
-    return syncInFlight;
+    const remaining = SYNC_ABANDON_MS - (now - entry.startedAt);
+    return this.withTimeout(entry.promise, remaining, 'R2 sync wait');
   }
 
   private async readSnapshot(): Promise<void> {
@@ -229,7 +266,7 @@ export class SnapshotRealtimeRepository implements IRealtimeRepository {
         })
       : this.env.REALTIME_BUCKET.get(SNAPSHOT_KEY);
 
-    const object = await this.withTimeout(get);
+    const object = await this.withTimeout(get, R2_TIMEOUT_MS, 'R2 read');
 
     if (object === null) {
       // スナップショット未作成（初回デプロイ直後など）。
@@ -247,7 +284,7 @@ export class SnapshotRealtimeRepository implements IRealtimeRepository {
       return;
     }
 
-    const data = (await this.withTimeout(object.json())) as CachedRealtimeData;
+    const data = (await this.withTimeout(object.json(), R2_TIMEOUT_MS, 'R2 read')) as CachedRealtimeData;
     isolateCache = {
       // httpEtagは引用符付き（`"abc..."`）で、onlyIfに渡すとR2が
       // 「Conditional ETag should not be wrapped in quotes」で拒否する。
@@ -260,13 +297,12 @@ export class SnapshotRealtimeRepository implements IRealtimeRepository {
     };
   }
 
-  private withTimeout<T>(promise: Promise<T>): Promise<T> {
-    return Promise.race([
-      promise,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(`R2 read timed out after ${R2_TIMEOUT_MS}ms`)), R2_TIMEOUT_MS)
-      ),
-    ]);
+  private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
   }
 
   /**

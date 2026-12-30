@@ -202,6 +202,103 @@ describe('SnapshotRealtimeRepository', () => {
     expect(r2Get).toHaveBeenCalledTimes(1);
   });
 
+  describe('in-flight sync that never settles', () => {
+    /** 決着したかどうかを、タイマーを進めずに覗く */
+    const isSettled = async (promise: Promise<unknown>) => {
+      let settled = false;
+      promise.then(
+        () => (settled = true),
+        () => (settled = true)
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      return settled;
+    };
+
+    /**
+     * 同期を始めたリクエストが途中で打ち切られた状態を作る
+     *
+     * R2読み取りは決着せず、そのリクエストの中で作られたタイマーも発火しない
+     * （打ち切られたリクエストのタスクは進まない）。
+     */
+    const startAbandonedSync = () => {
+      r2Get.mockImplementationOnce(() => new Promise(() => {}));
+      const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      const abandoned = new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+      timers.mockRestore();
+      abandoned.catch(() => undefined);
+      return abandoned;
+    };
+
+    it('should let a waiting request time out on its own and fall back to the cached snapshot', async () => {
+      await new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+      vi.setSystemTime(feed.fetchedAt + 16_000);
+      startAbandonedSync();
+
+      const waiting = new SnapshotRealtimeRepository(env, ctx).getTripUpdatesForTrips([
+        TripId.fromString('trip1'),
+      ]);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(await isSettled(waiting)).toBe(true);
+      expect((await waiting).get('trip1')).toBeDefined();
+    });
+
+    it('should let a waiting request reject (degrade to timetable only) when there is no cache', async () => {
+      startAbandonedSync();
+
+      const waiting = new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+      waiting.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(await isSettled(waiting)).toBe(true);
+      await expect(waiting).rejects.toThrow(/timed out/);
+    });
+
+    it('should start a new R2 read once the stuck sync is older than the abandon threshold', async () => {
+      startAbandonedSync();
+      expect(r2Get).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(feed.fetchedAt + 6_000);
+      const updates = await new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+
+      expect(r2Get).toHaveBeenCalledTimes(2);
+      expect(updates).toHaveLength(2);
+    });
+
+    it('should not clear the newer in-flight sync when the abandoned one settles late', async () => {
+      let resolveOld!: (value: null) => void;
+      r2Get.mockImplementationOnce(() => new Promise((resolve) => (resolveOld = resolve)));
+      const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation((() => 0) as never);
+      new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates().catch(() => undefined);
+      timers.mockRestore();
+
+      vi.setSystemTime(feed.fetchedAt + 6_000);
+      let resolveNew!: (value: unknown) => void;
+      r2Get.mockImplementationOnce(() => new Promise((resolve) => (resolveNew = resolve)));
+      const second = new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+      expect(r2Get).toHaveBeenCalledTimes(2);
+
+      // 古い同期があとで決着しても、新しい同期は共有され続ける
+      resolveOld(null);
+      await Promise.resolve();
+      await Promise.resolve();
+      const third = new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+      expect(r2Get).toHaveBeenCalledTimes(2);
+
+      resolveNew({ etag: 'etag-1', httpEtag: '"etag-1"', body: {}, json: async () => feed });
+      expect(await second).toHaveLength(2);
+      expect(await third).toHaveLength(2);
+    });
+
+    it('should register the sync with waitUntil of the request that started it', async () => {
+      await new SnapshotRealtimeRepository(env, ctx).getAllTripUpdates();
+
+      expect(waitUntilPromises).toHaveLength(1);
+      await expect(waitUntilPromises[0]).resolves.toBeUndefined();
+    });
+  });
+
   it('should invalidate the cache on forceUpdate', async () => {
     const repo = new SnapshotRealtimeRepository(env, ctx);
     await repo.getAllTripUpdates();
