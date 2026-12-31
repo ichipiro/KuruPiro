@@ -78,6 +78,7 @@ Host: your-worker.your-subdomain.workers.dev
 | origin | string | ✓ | - | 1-2件 | 出発地の停留所ID（カンマ区切りで複数指定可能） |
 | destination | string | ✓ | - | 1-4件 | 目的地の停留所ID（カンマ区切りで複数指定可能。末尾が `_` なら前方一致） |
 | via | string | - | - | 0-3件 | 経由地の停留所ID（カンマ区切りで複数指定可能）|
+| limit | integer | - | 5 | 1-20 | 返却する結果の最大件数 |
 
 停留所IDは英数字と `_` の1〜32文字です（空白は `_` に置き換えてから検証します）。
 形式や件数が合わない場合は `400 Bad Request` を返します。
@@ -85,7 +86,6 @@ Host: your-worker.your-subdomain.workers.dev
 
 `POST /api/trips/batch` は、1リクエストに4クエリまで、各クエリの `destination` は4件まで、
 ボディは8KBまでです（超えると `413 Payload Too Large`）。
-| limit | integer | - | 5 | 1-20 | 返却する結果の最大件数 |
 
 ### レスポンス
 

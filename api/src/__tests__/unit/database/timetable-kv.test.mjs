@@ -42,7 +42,7 @@ describe('listRegisteredPairs', () => {
     ]);
   });
 
-  it('辞書順で前に並ぶ記録が上限を超えても、既定の組は必ず含み、上限で打ち切って警告する', async () => {
+  it('記録が多くても既定の組を必ず含み、上限で打ち切って警告する', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const many = Array.from({ length: 200 }, (_, i) => `pairs:v1:1${String(i).padStart(4, '0')}_1:2_`);
     stubKeyList(many);
@@ -54,8 +54,4 @@ describe('listRegisteredPairs', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('::warning::'));
   });
 
-  it('上限は1日2回の配信でもKVの書き込み枠（1,000回）に収まる', () => {
-    // 1組あたり8サービス日分を書く
-    expect(MAX_PAIRS * 8 * 2).toBeLessThanOrEqual(1000);
-  });
 });

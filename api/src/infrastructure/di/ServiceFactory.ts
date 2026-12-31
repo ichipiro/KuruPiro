@@ -126,7 +126,7 @@ export class ServiceFactory {
         this.env.GTFS_CACHE,
         this.ctx,
         this.env.CACHE_WRITE_DISABLED === 'true',
-        new D1KnownStopIds(this.env.DB)
+        new D1KnownStopIds(this.env.DB, this.ctx)
       );
     }
     return this.findTripsQuery;

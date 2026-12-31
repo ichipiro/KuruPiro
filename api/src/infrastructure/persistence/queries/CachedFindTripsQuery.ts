@@ -125,8 +125,9 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
    *   プレビューWorkerは本番KVを共有しているため、ブランチ側のバグや
    *   シリアライズ変更が本番のキャッシュを汚染しないようにする。
    *   読み取りとisolateメモリ（Worker単位で隔離される）は通常どおり動く。
-   * @param knownStops 停留所の存在確認。存在しない停留所の組み合わせは
+   * @param knownStops 停留所の存在確認。存在しないと判定した組み合わせは
    *   KV・D1に問い合わせず、メモリにも載せずに空の結果を返す
+   *   （判定はD1の応答を待たない。一覧がまだ無いisolateでは判定せずに通す）
    *   （pairs記録も空の結果では行わないので、配信対象にも入らない）。
    */
   constructor(
