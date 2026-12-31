@@ -4,6 +4,15 @@ import type { IFindTripsQuery, TripSearchResult } from '@/domain/queries';
 import type { KnownStopsChecker } from './KnownStopIds';
 
 /**
+ * キャッシュ外の検索（KV・D1）に進む前の回数確認
+ *
+ * 上限を超えて止めるときは例外を投げる。メモリに当たる検索では呼ばない。
+ */
+export interface LookupGuard {
+  check(): Promise<void>;
+}
+
+/**
  * キャッシュに保存する形（GTFSTimeは文字列に落とす）
  */
 interface SerializedTripSearchResult extends Omit<TripSearchResult, 'arrivalTime'> {
@@ -129,13 +138,16 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
    *   KV・D1に問い合わせず、メモリにも載せずに空の結果を返す
    *   （判定はD1の応答を待たない。一覧がまだ無いisolateでは判定せずに通す）
    *   （pairs記録も空の結果では行わないので、配信対象にも入らない）。
+   * @param lookupGuard キャッシュ外の検索の回数確認。isolateメモリに無い組を
+   *   KV・D1へ問い合わせる直前に呼ぶ
    */
   constructor(
     private readonly inner: IFindTripsQuery,
     private readonly kv?: KVNamespace,
     private readonly ctx?: ExecutionContext,
     private readonly writesDisabled = false,
-    private readonly knownStops?: KnownStopsChecker
+    private readonly knownStops?: KnownStopsChecker,
+    private readonly lookupGuard?: LookupGuard
   ) {}
 
   async findByStopsAndDate(
@@ -148,6 +160,7 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
       if (!(await this.isKnownPair(originStopId, destinationStopId))) {
         return [];
       }
+      if (this.lookupGuard) await this.lookupGuard.check();
       return this.inner.findByStopsAndDate(originStopId, destinationStopId, serviceDate, weekday);
     }
 
@@ -163,6 +176,9 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
     if (!(await this.isKnownPair(originStopId, destinationStopId))) {
       return [];
     }
+
+    // ここから先はKV・D1を読むので、回数を確認する
+    if (this.lookupGuard) await this.lookupGuard.check();
 
     // 第2層: KV。読み取り失敗はキャッシュミスとして扱う
     let cached: SerializedTripSearchResult[] | null = null;
