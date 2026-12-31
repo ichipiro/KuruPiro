@@ -15,17 +15,21 @@ REALTIME_UPDATE_INTERVAL = "15"
 SENTRY_DSN = "https://9089b763a7f9065a8e7e80934a64556b@o4512510362320896.ingest.us.sentry.io/4512510379163648"
 SENTRY_ENVIRONMENT = "production"
 SENTRY_TRACES_SAMPLE_RATE = "0.05"
-# 時刻表のキャッシュ外検索（KV・D1を読む検索）の回数制限。
+# 時刻表のキャッシュ外検索（D1への問い合わせ）の回数制限。
 # "log" は数えて Workers Logs に集計を出すだけで止めない。"enforce" で上限超過を429にする。
-# "off" で数えない。isolateメモリに当たる検索は数えない
+# "off" で数えない。RATE_LIMIT_MODE は利用者ごと、RATE_LIMIT_GLOBAL_MODE は全体の上限。
+# プレビューのデプロイ（deploy-preview-worker.yml）はどちらも "log" に固定している
 RATE_LIMIT_MODE = "log"
+RATE_LIMIT_GLOBAL_MODE = "log"
 
-# 回数をCloudflareの拠点単位で数えたい場合は、Rate Limiting バインディングを足す
-# （無ければisolateメモリで数える）。namespace_id はアカウント内で一意の整数文字列
+# 利用者ごとの回数をCloudflareの拠点単位で数えたい場合は、Rate Limiting バインディングを足す
+# （無ければisolateメモリで数える）。namespace_id はアカウント内で一意の整数文字列。
+# プレビューは RATE_LIMIT_COUNTER=memory でデプロイするので、このバインディングを使わず、
+# 本番とカウンタを共有しない
 # [[ratelimits]]
 # name = "TIMETABLE_RATE_LIMITER"
 # namespace_id = "1001"
-# simple = { limit = 30, period = 60 }
+# simple = { limit = 60, period = 60 }
 
 [[kv_namespaces]]
 binding = "GTFS_CACHE"
@@ -86,7 +90,6 @@ DEBUG_MODE = "true"
 SENTRY_DSN = "https://9089b763a7f9065a8e7e80934a64556b@o4512510362320896.ingest.us.sentry.io/4512510379163648"
 SENTRY_ENVIRONMENT = "preview"
 SENTRY_TRACES_SAMPLE_RATE = "1.0"
-RATE_LIMIT_MODE = "log"
 
 [[env.preview.kv_namespaces]]
 binding = "GTFS_CACHE"

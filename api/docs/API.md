@@ -230,7 +230,7 @@ fetchNextBuses('stop_001', 'stop_010', 10, ['stop_005', 'stop_007'])
 |-------|------|
 | 200 | 成功 |
 | 400 | リクエストパラメータが不正 |
-| 429 | 短時間に多数の検索が来た（`RATE_LIMIT_MODE=enforce` のときのみ） |
+| 429 | 短時間に多数の検索が来た（`RATE_LIMIT_MODE` か `RATE_LIMIT_GLOBAL_MODE` が `enforce` のときのみ） |
 | 500 | サーバー内部エラー |
 
 ## エラーハンドリング
@@ -247,11 +247,10 @@ fetchNextBuses('stop_001', 'stop_010', 10, ['stop_005', 'stop_007'])
 
 ## レート制限
 
-時刻表の検索のうち、Worker のキャッシュに無い組み合わせを読みに行くリクエストの回数を、利用者ごとに数えています。キャッシュに当たる検索は数えません。
+時刻表の検索のうち、Worker のキャッシュに無くデータベースを読みに行く検索の件数を数えています。キャッシュに当たる検索は数えません。
 
-- 既定（`RATE_LIMIT_MODE=log`）では数えて記録するだけで、リクエストは止めません
-- `RATE_LIMIT_MODE=enforce` のときは、上限を超えたリクエストに `429 Too Many Requests`（`Retry-After: 60`）を返します
-- 利用者を区別できないリクエストと、回数の確認自体が失敗したリクエストは数えずに通します
+- 既定（`RATE_LIMIT_MODE=log`、`RATE_LIMIT_GLOBAL_MODE=log`）では数えて記録するだけで、リクエストは止めません
+- `enforce` にすると、上限を超えたリクエストに `429 Too Many Requests`（`Retry-After: 60`）を返します
 
 クライアントは429を受け取ったら、`Retry-After` の秒数を待ってから再試行してください。
 
