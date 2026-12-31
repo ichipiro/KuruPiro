@@ -23,6 +23,32 @@ export function sentryOptions(env: Env): CloudflareOptions {
   };
 }
 
+/**
+ * 外から受け取ったトレースの継続に使われるヘッダ
+ *
+ * このWorkerを呼ぶ正規のクライアント（フロント、Pagesプロキシ）はSentryを使っておらず、
+ * 引き継ぐべき親トレースは無い。SDKは受信した sentry-trace のサンプリング判定と
+ * baggage の乱数（sample_rand）を tracesSampleRate より優先するので、
+ * 外から送られた値でサンプリングが決まらないよう、SDKに渡す前に取り除く。
+ */
+const INCOMING_TRACE_HEADERS = ['sentry-trace', 'baggage', 'traceparent', 'tracestate'] as const;
+
+/**
+ * 受信リクエストからトレース継続用のヘッダを取り除く
+ *
+ * 該当するヘッダが無ければ、同じリクエストをそのまま返す（コピーしない）。
+ */
+export function withoutIncomingTraceHeaders(request: Request): Request {
+  if (!INCOMING_TRACE_HEADERS.some((name) => request.headers.has(name))) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  for (const name of INCOMING_TRACE_HEADERS) {
+    headers.delete(name);
+  }
+  return new Request(request, { headers });
+}
+
 function parseTracesSampleRate(raw: string | undefined): number {
   // Number('')は0になるため、空文字は「未設定」として既定値に落とす
   if (raw === undefined || raw.trim() === '') {

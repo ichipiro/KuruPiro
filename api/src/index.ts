@@ -3,7 +3,7 @@ import { cors } from 'hono/cors';
 import { bodyLimit } from 'hono/body-limit';
 import * as Sentry from '@sentry/cloudflare';
 import type { Env } from '@/types';
-import { sentryOptions } from '@/sentry';
+import { sentryOptions, withoutIncomingTraceHeaders } from '@/sentry';
 import { injectServiceFactory } from '@/presentation/middleware';
 import { BadRequestError } from '@/presentation/errors';
 import { BusController } from '@/presentation/controllers';
@@ -109,9 +109,17 @@ export const RealtimeCache = Sentry.instrumentDurableObjectWithSentry(
 ) as unknown as typeof RealtimeCacheCore;
 
 // Workerのエクスポート
-export default Sentry.withSentry(sentryOptions, {
+const instrumented = Sentry.withSentry(sentryOptions, {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, _env: Env, _ctx: ExecutionContext): Promise<void> {
     // No-op: cronは未使用（GTFSデータの更新はGitHub Actionsが行う）
   },
 });
+
+// 受信したトレースヘッダは、Sentryの計装に渡す前に取り除く（sentry.ts の説明を参照）。
+// Worker からDurable Objectへの呼び出しでのトレースの受け渡しは、この外側では変わらない
+export default {
+  fetch: (request: Request, env: Env, ctx: ExecutionContext) =>
+    instrumented.fetch!(withoutIncomingTraceHeaders(request) as never, env, ctx),
+  scheduled: instrumented.scheduled,
+};
