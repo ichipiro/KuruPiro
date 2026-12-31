@@ -12,6 +12,7 @@
 import type { Context, Next } from 'hono';
 import type { Env } from '@/types';
 import { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
+import { resolveClientKey } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 
 /**
  * ServiceFactoryをコンテキストに注入するミドルウェア
@@ -29,7 +30,7 @@ export function injectServiceFactory() {
     } catch {
       executionCtx = undefined;
     }
-    const factory = new ServiceFactory(env, executionCtx);
+    const factory = new ServiceFactory(env, executionCtx, resolveClientKey(c.req.raw.headers));
     c.set('factory', factory);
     await next();
   };

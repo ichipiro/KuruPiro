@@ -10,6 +10,7 @@ import { BusController } from '@/presentation/controllers';
 import { DebugController } from '@/presentation/controllers';
 import { HealthController } from '@/presentation/controllers';
 import type { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
+import { TooManyRequestsError } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 
 const app = new Hono<{
   Bindings: Env;
@@ -88,6 +89,11 @@ app.post('/api/trips/batch', BusController.batchTrips);
 app.onError((err, c) => {
   if (err instanceof BadRequestError) {
     return c.json({ error: err.message }, 400);
+  }
+  // 時刻表のキャッシュ外検索の回数制限（RATE_LIMIT_MODE=enforce のときだけ起きる）。
+  // 5xxにするとPagesプロキシが再試行するので429で返す
+  if (err instanceof TooManyRequestsError) {
+    return c.json({ error: 'Too Many Requests' }, 429, { 'Retry-After': '60' });
   }
   // Honoがthrowをここで握りつぶすため、withSentryの自動捕捉には乗らない。
   // 想定外エラー(500)だけを明示的にSentryへ送る

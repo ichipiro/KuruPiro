@@ -1,6 +1,8 @@
 import { FindTripsQuery } from '@/infrastructure/persistence/queries/FindTripsQuery';
 import { CachedFindTripsQuery } from '@/infrastructure/persistence/queries/CachedFindTripsQuery';
 import { D1KnownStopIds } from '@/infrastructure/persistence/queries/KnownStopIds';
+import { createTimetableLookupGuard } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
+import type { ClientKey } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import { DrizzleStopRepository } from '@/infrastructure/persistence/repositories/DrizzleStopRepository';
 import { CachedStopNameRepository } from '@/infrastructure/persistence/repositories/CachedStopNameRepository';
 import { DrizzleRouteRepository } from '@/infrastructure/persistence/repositories/DrizzleRouteRepository';
@@ -51,10 +53,13 @@ export class ServiceFactory {
   /**
    * @param env Cloudflare Workers の環境変数・バインディング
    * @param ctx 実行コンテキスト。時刻表キャッシュの書き込みを waitUntil に逃がすために使う
+   * @param client 利用者を区別するキー。時刻表のキャッシュ外検索の回数制限に使う
+   *   （省略時は「区別できない」扱いで、数えずに通す）
    */
   constructor(
     private readonly env: Env,
-    private readonly ctx?: ExecutionContext
+    private readonly ctx?: ExecutionContext,
+    private readonly client: ClientKey = { source: 'missing' }
   ) {}
 
   // ========================================
@@ -125,7 +130,12 @@ export class ServiceFactory {
         this.env.GTFS_CACHE,
         this.ctx,
         this.env.CACHE_WRITE_DISABLED === 'true',
-        new D1KnownStopIds(this.env.DB, this.ctx)
+        new D1KnownStopIds(this.env.DB, this.ctx),
+        createTimetableLookupGuard(
+          this.env.RATE_LIMIT_MODE,
+          this.env.TIMETABLE_RATE_LIMITER,
+          this.client
+        )
       );
     }
     return this.findTripsQuery;

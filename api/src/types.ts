@@ -21,4 +21,11 @@ export interface Env {
   SENTRY_ENVIRONMENT?: string;
   /** トレースのサンプルレート（0〜1の数値文字列）。不正値・未設定時はコード側の既定値 */
   SENTRY_TRACES_SAMPLE_RATE?: string;
+  /**
+   * 時刻表のキャッシュ外検索の回数制限の動作。"log"（既定）は数えて記録するだけ、
+   * "enforce" は上限を超えたリクエストを429で止める、"off" は数えない
+   */
+  RATE_LIMIT_MODE?: string;
+  /** Rate Limiting バインディング（任意）。無ければisolateメモリで数える */
+  TIMETABLE_RATE_LIMITER?: RateLimit;
 }
