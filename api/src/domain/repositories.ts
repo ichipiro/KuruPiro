@@ -154,6 +154,20 @@ export interface IStopTimeRepository {
    */
   findByTripIds(tripIds: TripId[]): Promise<Map<string, StopTime[]>>;
   /**
+   * 指定したトリップが、指定した停留所に停車する順序をまとめて取得
+   *
+   * 経由地フィルタ用。停車時刻の全体ではなく、判定に要る停留所の順序だけを読む。
+   * 同じ停留所に2回以上停車するトリップは、最後の順序を返す。
+   *
+   * @param tripIds トリップIDの配列
+   * @param stopIds 停留所IDの配列
+   * @returns トリップID → (停留所ID → 停車順序) のMap。停車しない組は含まない
+   */
+  findStopSequences(
+    tripIds: TripId[],
+    stopIds: StopId[]
+  ): Promise<Map<string, Map<string, number>>>;
+  /**
    * 停留所IDで停車時刻を検索
    * @param stopId 停留所ID
    * @returns 停車時刻の配列

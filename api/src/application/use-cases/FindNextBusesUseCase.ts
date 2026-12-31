@@ -282,23 +282,21 @@ export class FindNextBusesUseCase {
   ): Promise<TripSearchResult[]> {
     const validTrips: TripSearchResult[] = [];
 
-    // 便ごとに引くとN+1になるため、全便の停車地を1クエリでまとめて取得する
-    const stopTimesByTripId = await this.stopTimeRepo.findByTripIds(
-      tripResults.map((tripResult) => TripId.fromString(tripResult.tripId))
+    // 判定に要る停留所（出発地・経由地・各便の目的地）の停車順序だけを、全便まとめて取得する。
+    // 便ごとに引くとN+1になり、全停車地を引くと読み取り行数が便の停車数に比例して増える
+    const destinationStopIds = [
+      ...new Set(tripResults.map((tripResult) => tripResult.destinationStopId)),
+    ].map((id) => StopId.fromString(id));
+    const sequencesByTripId = await this.stopTimeRepo.findStopSequences(
+      tripResults.map((tripResult) => TripId.fromString(tripResult.tripId)),
+      [originStopId, ...viaStopIds, ...destinationStopIds]
     );
 
     for (const tripResult of tripResults) {
-      // トリップの全停車地を取得
-      const stopTimes = stopTimesByTripId.get(tripResult.tripId) ?? [];
+      const stopSequenceMap = sequencesByTripId.get(tripResult.tripId);
 
-      if (stopTimes.length === 0) {
+      if (!stopSequenceMap || stopSequenceMap.size === 0) {
         continue;
-      }
-
-      // 各停留所のstop_sequenceを取得
-      const stopSequenceMap = new Map<string, number>();
-      for (const stopTime of stopTimes) {
-        stopSequenceMap.set(stopTime.stopId.value, stopTime.sequence);
       }
 
       // origin, via1, via2, ..., destination の順番をチェック
