@@ -141,6 +141,28 @@ describe('D1KnownStopIds', () => {
     expect(selectRows).toHaveBeenCalledTimes(2);
   });
 
+  it('読み直しが失敗し続けて一覧が24時間より古くなったら、判定せずに通す', async () => {
+    await warmUp();
+    selectRows.mockRejectedValue(new Error('D1 unavailable'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    // 24時間未満は古い一覧で判定を続ける
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000 - 1);
+    expect(await new D1KnownStopIds(d1, ctx).hasPair(id('99999_1'), id('51240_'))).toBe(false);
+    await flushBackground();
+
+    // 24時間を過ぎたら判定しない（一覧に無い新しい停留所の組も通す）
+    vi.advanceTimersByTime(1);
+    expect(await new D1KnownStopIds(d1, ctx).hasPair(id('99999_1'), id('51240_'))).toBe(true);
+
+    // 読み直しは続け、成功すれば判定を再開する
+    vi.advanceTimersByTime(60 * 1000);
+    selectRows.mockResolvedValue(ROWS);
+    await new D1KnownStopIds(d1, ctx).hasPair(id('22030_2'), id('51240_'));
+    await flushBackground();
+    expect(await new D1KnownStopIds(d1, ctx).hasPair(id('99999_1'), id('51240_'))).toBe(false);
+  });
+
   it('読み込みに失敗したときは判定せずに通し、1分間は読み直さない', async () => {
     selectRows.mockRejectedValue(new Error('D1 unavailable'));
     vi.spyOn(console, 'warn').mockImplementation(() => {});
