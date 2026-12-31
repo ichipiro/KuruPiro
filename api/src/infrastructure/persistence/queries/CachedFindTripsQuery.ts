@@ -9,8 +9,10 @@ import type { KnownStopsChecker } from './KnownStopIds';
  * 上限を超えて止めるときは例外を投げる。メモリに当たる検索では呼ばない。
  */
 export interface LookupGuard {
-  /** KVを読む前に呼ぶ。上限を超えている間は止める（数えない） */
+  /** キャッシュ外の検索に入る前に呼ぶ。上限を超えている間は止める（数えない） */
   precheck(): Promise<void>;
+  /** KVを読む直前に呼ぶ。precheck に加えて1件数え、上限を超えたら止める */
+  consumeCacheRead(): Promise<void>;
   /** D1へ問い合わせる直前に呼ぶ。1件数え、上限を超えたら止める */
   consume(): Promise<void>;
 }
@@ -141,8 +143,8 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
    *   KV・D1に問い合わせず、メモリにも載せずに空の結果を返す
    *   （判定はD1の応答を待たない。一覧がまだ無いisolateでは判定せずに通す）
    *   （pairs記録も空の結果では行わないので、配信対象にも入らない）。
-   * @param lookupGuard キャッシュ外の検索の回数確認。KVを読む前に precheck、
-   *   D1へ問い合わせる直前に consume を呼ぶ（KVに当たった組は数えない）
+   * @param lookupGuard キャッシュ外の検索の回数確認。KVを読む直前に consumeCacheRead、
+   *   D1へ問い合わせる直前に consume を呼ぶ
    */
   constructor(
     private readonly inner: IFindTripsQuery,
@@ -183,8 +185,8 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
       return [];
     }
 
-    // 上限を超えている間は、KVも読まずに止める（enforce 時）
-    if (this.lookupGuard) await this.lookupGuard.precheck();
+    // KVを読む検索として数える。上限を超えている間は、KVも読まずに止める（enforce 時）
+    if (this.lookupGuard) await this.lookupGuard.consumeCacheRead();
 
     // 第2層: KV。読み取り失敗はキャッシュミスとして扱う
     let cached: SerializedTripSearchResult[] | null = null;

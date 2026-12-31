@@ -8,7 +8,9 @@ import { DrizzleStopTimeRepository } from '@/infrastructure/persistence/reposito
 import {
   resetTimetableLookupLimiterState,
   PER_KEY_LIMIT_PER_MINUTE,
-  GLOBAL_LIMIT_PER_MINUTE,
+  PER_PREFIX_LIMIT_PER_MINUTE,
+  KV_PER_KEY_LIMIT_PER_MINUTE,
+  ISOLATE_LIMIT_PER_MINUTE,
 } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
 import type { Env } from '@/types';
@@ -34,12 +36,12 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
     }) as unknown as Env;
 
   /** 毎回キャッシュに無い4クエリ×4目的地（16組）のバッチ */
-  const freshBatch = (env: Env, ip: string) => {
+  const freshBatch = (env: Env, ip: string, queries = 4, destinations = 4) => {
     seq += 1;
     const body = JSON.stringify(
-      [0, 1, 2, 3].map((q) => ({
+      Array.from({ length: queries }, (_, q) => ({
         origin: `${10000 + q}_${seq}`,
-        destination: [0, 1, 2, 3].map((d) => `${20000 + d}_${seq}`).join(','),
+        destination: Array.from({ length: destinations }, (_, d) => `${20000 + d}_${seq}`).join(','),
       }))
     );
     return worker.fetch!(
@@ -52,6 +54,28 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
       ctx
     );
   };
+
+  /** トップページと同じ組の GET */
+  const webDefault = (env: Env, ip: string) =>
+    worker.fetch!(
+      new Request('http://localhost/api/trips?origin=22030_2,24140_1&destination=51240_', {
+        headers: { 'CF-Connecting-IP': ip },
+      }) as never,
+      env,
+      ctx
+    );
+
+  const cachedTrips = [
+    {
+      tripId: 'trip1',
+      arrivalTime: '23:59:00',
+      stopSequence: 5,
+      routeShortName: '1',
+      destinationStopId: '51240_1',
+      destinationLabel: '横川駅',
+      serviceId: 'weekday',
+    },
+  ];
 
   const statuses = async (n: number, send: (i: number) => Response | Promise<Response>) => {
     const out: number[] = [];
@@ -138,34 +162,59 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
     expect(kvGet.mock.calls.length).toBe(kvReadsBefore);
   });
 
-  it('KVに当たった組は数えない', async () => {
-    kvGet.mockImplementation(async () => [
-      {
-        tripId: 'trip1',
-        arrivalTime: '23:59:00',
-        stopSequence: 5,
-        routeShortName: '1',
-        destinationStopId: '20000_1',
-        destinationLabel: '終点',
-        serviceId: 'weekday',
-      },
-    ]);
-    const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_GLOBAL_MODE: 'enforce' });
+  it('IPv6 は同じ /48 の中で /64 を替えても、/48 の上限に届く', async () => {
+    const env = makeEnv({ RATE_LIMIT_MODE: 'enforce' });
 
-    // 1分の上限を超える数のリクエストでも、KVに当たる限り止めない
-    const result = await statuses(35, () => freshBatch(env, '198.51.100.7'));
+    const result = await statuses(300, (i) => freshBatch(env, `2001:db8:1:${(i + 1).toString(16)}::1`));
 
-    expect(result.every((s) => s === 200)).toBe(true);
+    expect(result).toContain(429);
+    expect(d1Lookups.mock.calls.length).toBeLessThanOrEqual(PER_PREFIX_LIMIT_PER_MINUTE);
+    // 別の /48 の利用者は止めない
+    expect((await freshBatch(env, '2001:db8:2:1::1', 1, 1)).status).toBe(200);
+  });
+
+  it('覚えるキーの数を超えた後に来た利用者も止めない', async () => {
+    const env = makeEnv({ RATE_LIMIT_MODE: 'enforce' });
+    await statuses(5000, (i) => freshBatch(env, `10.${i >> 16}.${(i >> 8) & 0xff}.${i & 0xff}`, 1, 1));
+
+    const later = await statuses(25, (i) => freshBatch(env, `10.200.0.${i + 1}`, 1, 1));
+    expect(later.every((s) => s === 200)).toBe(true);
+
+    kvGet.mockImplementation(async () => cachedTrips);
+    expect((await freshBatch(env, '203.0.113.50', 1, 1)).status).toBe(200);
+    expect((await webDefault(env, '203.0.113.50')).status).toBe(200);
+  }, 60_000);
+
+  it('KVを読む検索も数え、KVに当たる組ばかりでも上限に届く', async () => {
+    kvGet.mockImplementation(async () => cachedTrips);
+    const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_ISOLATE_MODE: 'enforce' });
+
+    const result = await statuses(300, () => freshBatch(env, '198.51.100.7'));
+
+    expect(result).toContain(429);
+    expect(kvGet.mock.calls.length).toBeLessThanOrEqual(KV_PER_KEY_LIMIT_PER_MINUTE);
     expect(d1Lookups).not.toHaveBeenCalled();
   });
 
-  it('全体の上限は、利用者のキーに依らずD1への問い合わせを抑える', async () => {
-    const env = makeEnv({ RATE_LIMIT_GLOBAL_MODE: 'enforce' });
+  it('isolate ごとのD1の上限に届いても、KVに載っている組は返す', async () => {
+    kvGet.mockImplementation(async (key: string) =>
+      key.includes('22030_2') || key.includes('24140_1') ? cachedTrips : null
+    );
+    const env = makeEnv({ RATE_LIMIT_ISOLATE_MODE: 'enforce' });
+    const filled = await statuses(10, (i) => freshBatch(env, `198.51.100.${i + 1}`));
+    expect(filled).toContain(429);
+
+    clearTimetableMemoryCache();
+    expect((await webDefault(env, '203.0.113.60')).status).toBe(200);
+  });
+
+  it('isolate ごとのD1の上限は、利用者のキーに依らずD1への問い合わせを抑える', async () => {
+    const env = makeEnv({ RATE_LIMIT_ISOLATE_MODE: 'enforce' });
 
     const result = await statuses(10, (i) => freshBatch(env, `198.51.100.${i + 1}`));
 
     expect(result).toContain(429);
-    expect(d1Lookups.mock.calls.length).toBeLessThanOrEqual(GLOBAL_LIMIT_PER_MINUTE);
+    expect(d1Lookups.mock.calls.length).toBeLessThanOrEqual(ISOLATE_LIMIT_PER_MINUTE);
   });
 
   it('経由地の停車順序の問い合わせも、同じ仕組みで数える', async () => {
@@ -203,19 +252,24 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
       ...(await statuses(5, () => freshBatch(env, '198.51.100.7'))),
       ...(await statuses(5, () => freshBatch(env, '2a06:98c0:3600::103'))),
       ...(await statuses(5, (i) => freshBatch(env, `2001:db8:1:2::${i + 1}`))),
+      ...(await statuses(60, (i) => freshBatch(env, `2001:db8:3:${(i + 1).toString(16)}::1`))),
     ];
 
     expect(result.every((s) => s === 200)).toBe(true);
-    expect(d1Lookups).toHaveBeenCalledTimes(15 * 16);
+    expect(d1Lookups).toHaveBeenCalledTimes(75 * 16);
   });
 
-  it('現行のクライアントの形（Web・サイネージ・開発中の画面）は、同じアドレスから続けて使っても止まらない', async () => {
+  it.each([
+    ['KVが空', false],
+    ['KVに既定の組がある', true],
+  ])('現行のクライアントの形（Web・サイネージ・開発中の画面）は、同じアドレスから続けて使っても止まらない（%s）', async (_label, kvHasPairs) => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date('2026-12-31T00:00:00Z'));
-      // KVに何も無い（Workerの書き込みも止めた）状態で、D1は便を返す
+      // KVの書き込みは止めた状態。KVが空なら毎回D1へ、組があればKVから読む
       d1Lookups.mockImplementation(async () => []);
-      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_GLOBAL_MODE: 'enforce' });
+      if (kvHasPairs) kvGet.mockImplementation(async () => cachedTrips);
+      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_ISOLATE_MODE: 'enforce' });
       const ip = '198.51.100.7';
       const web = () =>
         worker.fetch!(
@@ -249,14 +303,17 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
 
       const result: number[] = [];
       const lookupsPerMinute: number[] = [];
+      const kvReadsPerMinute: number[] = [];
       // 15秒ごとに2時間（メモリの保持時間を何度もまたぐ）
       for (let step = 0; step < 8 * 60 * 2; step++) {
         const before = d1Lookups.mock.calls.length;
+        const kvBefore = kvGet.mock.calls.length;
         for (let user = 0; user < 3; user++) result.push((await web()).status);
         result.push((await signage()).status);
         result.push((await developing()).status);
         const minute = Math.floor(step / 4);
         lookupsPerMinute[minute] = (lookupsPerMinute[minute] ?? 0) + d1Lookups.mock.calls.length - before;
+        kvReadsPerMinute[minute] = (kvReadsPerMinute[minute] ?? 0) + kvGet.mock.calls.length - kvBefore;
         vi.advanceTimersByTime(15 * 1000);
       }
 
@@ -264,6 +321,9 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
       // 使われる組は2出発地×5目的地の10組だけで、メモリが切れたときにだけD1へ進む
       expect(Math.max(...lookupsPerMinute)).toBeLessThanOrEqual(10);
       expect(Math.max(...lookupsPerMinute)).toBeLessThan(PER_KEY_LIMIT_PER_MINUTE);
+      // KVを読むのもメモリが切れたときだけで、10組を超えない
+      expect(Math.max(...kvReadsPerMinute)).toBeLessThanOrEqual(10);
+      expect(Math.max(...kvReadsPerMinute)).toBeLessThan(KV_PER_KEY_LIMIT_PER_MINUTE);
     } finally {
       vi.useRealTimers();
     }

@@ -77,7 +77,7 @@ export class ServiceFactory {
       this.lookupGuard = createTimetableLookupGuard(
         {
           mode: this.env.RATE_LIMIT_MODE,
-          globalMode: this.env.RATE_LIMIT_GLOBAL_MODE,
+          isolateMode: this.env.RATE_LIMIT_ISOLATE_MODE,
           counter: this.env.RATE_LIMIT_COUNTER,
           binding: this.env.TIMETABLE_RATE_LIMITER,
         },

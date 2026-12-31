@@ -26,8 +26,11 @@ export interface Env {
    * "enforce" は上限を超えたリクエストを429で止める、"off" は数えない
    */
   RATE_LIMIT_MODE?: string;
-  /** 利用者に依らない全体の回数制限の動作（値は RATE_LIMIT_MODE と同じ。既定 "log"） */
-  RATE_LIMIT_GLOBAL_MODE?: string;
+  /**
+   * 利用者に依らない、isolate ごとの回数制限の動作（値は RATE_LIMIT_MODE と同じ。既定 "log"）。
+   * isolate ごとに数えるので、アカウント全体の量を抑えるものではない
+   */
+  RATE_LIMIT_ISOLATE_MODE?: string;
   /** "memory" なら Rate Limiting バインディングがあっても使わず、isolateメモリで数える（プレビュー用） */
   RATE_LIMIT_COUNTER?: string;
   /** Rate Limiting バインディング（任意）。無ければisolateメモリで数える */

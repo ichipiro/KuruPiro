@@ -15,15 +15,18 @@ REALTIME_UPDATE_INTERVAL = "15"
 SENTRY_DSN = "https://9089b763a7f9065a8e7e80934a64556b@o4512510362320896.ingest.us.sentry.io/4512510379163648"
 SENTRY_ENVIRONMENT = "production"
 SENTRY_TRACES_SAMPLE_RATE = "0.05"
-# 時刻表のキャッシュ外検索（D1への問い合わせ）の回数制限。
+# 時刻表のキャッシュ外検索（KVの読み取りとD1への問い合わせ）の回数制限。
 # "log" は数えて Workers Logs に集計を出すだけで止めない。"enforce" で上限超過を429にする。
-# "off" で数えない。RATE_LIMIT_MODE は利用者ごと、RATE_LIMIT_GLOBAL_MODE は全体の上限。
+# "off" で数えない。RATE_LIMIT_MODE は利用者ごと、RATE_LIMIT_ISOLATE_MODE は isolate ごとの上限。
+# isolate ごとの上限は isolate ごとに数えるので、アカウント全体の量（D1・KVの日次の枠）を
+# 守る保証にはならない。全体の量は Workers Logs の集計を全 isolate について合計して見る。
 # プレビューのデプロイ（deploy-preview-worker.yml）はどちらも "log" に固定している
 RATE_LIMIT_MODE = "log"
-RATE_LIMIT_GLOBAL_MODE = "log"
+RATE_LIMIT_ISOLATE_MODE = "log"
 
-# 利用者ごとの回数をCloudflareの拠点単位で数えたい場合は、Rate Limiting バインディングを足す
-# （無ければisolateメモリで数える）。namespace_id はアカウント内で一意の整数文字列。
+# 利用者ごとのD1への問い合わせの回数をCloudflareの拠点単位で数えたい場合は、
+# Rate Limiting バインディングを足す（無ければisolateメモリで数える。IPv6 /48 とKVの読み取りの
+# 上限は、バインディングの有無に関わらずisolateメモリで数える）。namespace_id はアカウント内で一意の整数文字列。
 # プレビューは RATE_LIMIT_COUNTER=memory でデプロイするので、このバインディングを使わず、
 # 本番とカウンタを共有しない
 # [[ratelimits]]

@@ -10,8 +10,12 @@ import {
   createTimetableLookupGuard,
   resetTimetableLookupLimiterState,
   PER_KEY_LIMIT_PER_MINUTE,
-  GLOBAL_LIMIT_PER_MINUTE,
-  GLOBAL_LIMIT_PER_DAY,
+  PER_PREFIX_LIMIT_PER_MINUTE,
+  KV_PER_KEY_LIMIT_PER_MINUTE,
+  KV_PER_PREFIX_LIMIT_PER_MINUTE,
+  ISOLATE_LIMIT_PER_MINUTE,
+  ISOLATE_LIMIT_PER_DAY,
+  ISOLATE_KV_LIMIT_PER_MINUTE,
 } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import type { LookupCounter, ClientKey, RateLimitMode } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 
@@ -31,23 +35,29 @@ const guard = (
   mode: RateLimitMode,
   client: ClientKey = CLIENT,
   c: LookupCounter = counter([]),
-  globalMode: RateLimitMode = 'off'
-) => new TimetableLookupGuard(mode, globalMode, client, c);
+  isolateMode: RateLimitMode = 'off'
+) => new TimetableLookupGuard(mode, isolateMode, client, c);
 
 describe('clientKeyFromAddress', () => {
   it('IPv4 はアドレスそのものをキーにする', () => {
     expect(clientKeyFromAddress('203.0.113.7')).toEqual({ source: 'ipv4', key: 'v4:203.0.113.7' });
   });
 
-  it('IPv6 は /64 に丸める（省略形・大文字・先頭ゼロは同じキーになる）', () => {
-    const expected = { source: 'ipv6', key: 'v6:2001:db8:1:2::/64' };
+  it('IPv6 は /64 に丸め、/48 のキーも持つ（省略形・大文字・先頭ゼロは同じキーになる）', () => {
+    const expected = { source: 'ipv6', key: 'v6:2001:db8:1:2::/64', prefixKey: 'v6:2001:db8:1::/48' };
     expect(clientKeyFromAddress('2001:db8:1:2::1')).toEqual(expected);
     expect(clientKeyFromAddress('2001:0DB8:0001:0002:ffff:ffff:ffff:ffff')).toEqual(expected);
     expect(clientKeyFromAddress('2001:db8:1:2:0:0:0:c8')).toEqual(expected);
     expect(clientKeyFromAddress('2001:db8:1:2::1%eth0')).toEqual(expected);
     expect(clientKeyFromAddress('2001:db8:1:3::1').key).not.toBe(expected.key);
-    expect(clientKeyFromAddress('2001:db8::1')).toEqual({ source: 'ipv6', key: 'v6:2001:db8:0:0::/64' });
-    expect(clientKeyFromAddress('::1')).toEqual({ source: 'ipv6', key: 'v6:0:0:0:0::/64' });
+    expect(clientKeyFromAddress('2001:db8:1:3::1').prefixKey).toBe(expected.prefixKey);
+    expect(clientKeyFromAddress('2001:db8:2:2::1').prefixKey).not.toBe(expected.prefixKey);
+    expect(clientKeyFromAddress('2001:db8::1')).toEqual({
+      source: 'ipv6',
+      key: 'v6:2001:db8:0:0::/64',
+      prefixKey: 'v6:2001:db8:0::/48',
+    });
+    expect(clientKeyFromAddress('::1')).toEqual({ source: 'ipv6', key: 'v6:0:0:0:0::/64', prefixKey: 'v6:0:0:0::/48' });
   });
 
   it('IPv4 射影アドレスは IPv4 として扱う', () => {
@@ -155,25 +165,24 @@ describe('TimetableLookupGuard', () => {
     expect(c.hit).not.toHaveBeenCalled();
   });
 
-  describe('全体の上限', () => {
-    it('1分の上限を超えたら、利用者のキーに依らず止める（enforce）', async () => {
-      for (let i = 0; i < GLOBAL_LIMIT_PER_MINUTE; i++) {
+  describe('isolate ごとのD1の上限', () => {
+    it('1分の上限を超えたら、利用者のキーに依らずD1への問い合わせを止める（enforce）。KVを読む前には止めない', async () => {
+      for (let i = 0; i < ISOLATE_LIMIT_PER_MINUTE; i++) {
         await guard('off', { source: 'ipv4', key: `v4:10.0.0.${i % 250}` }, counter([]), 'enforce').consume();
       }
       await expect(guard('off', OTHER, counter([]), 'enforce').consume()).rejects.toBeInstanceOf(
         TooManyRequestsError
       );
-      await expect(guard('off', OTHER, counter([]), 'enforce').precheck()).rejects.toBeInstanceOf(
-        TooManyRequestsError
-      );
+      await expect(guard('off', OTHER, counter([]), 'enforce').precheck()).resolves.toBeUndefined();
+      await expect(guard('off', OTHER, counter([]), 'enforce').consumeCacheRead()).resolves.toBeUndefined();
 
       vi.advanceTimersByTime(60 * 1000);
       await expect(guard('off', OTHER, counter([]), 'enforce').consume()).resolves.toBeUndefined();
     });
 
     it('1日（UTC）の上限を超えたら止め、日付が替われば戻る', async () => {
-      for (let i = 0; i < GLOBAL_LIMIT_PER_DAY; i++) {
-        if (i > 0 && i % GLOBAL_LIMIT_PER_MINUTE === 0) vi.advanceTimersByTime(60 * 1000);
+      for (let i = 0; i < ISOLATE_LIMIT_PER_DAY; i++) {
+        if (i > 0 && i % ISOLATE_LIMIT_PER_MINUTE === 0) vi.advanceTimersByTime(60 * 1000);
         await guard('off', CLIENT, counter([]), 'enforce').consume();
       }
       vi.advanceTimersByTime(60 * 1000);
@@ -186,7 +195,7 @@ describe('TimetableLookupGuard', () => {
     });
 
     it('log では上限を超えても止めない', async () => {
-      for (let i = 0; i < GLOBAL_LIMIT_PER_MINUTE + 5; i++) {
+      for (let i = 0; i < ISOLATE_LIMIT_PER_MINUTE + 5; i++) {
         await expect(guard('off', CLIENT, counter([]), 'log').consume()).resolves.toBeUndefined();
       }
     });
@@ -212,7 +221,7 @@ describe('TimetableLookupGuard', () => {
     expect(log).toHaveBeenCalledOnce();
     expect(log.mock.calls[0][0]).toMatchObject({
       mode: 'log',
-      globalMode: 'log',
+      isolateMode: 'log',
       counter: 'memory',
       windowSeconds: 60,
       requests: 6,
@@ -227,8 +236,8 @@ describe('TimetableLookupGuard', () => {
       overLimit: 3,
       overLimitKeys: 2,
       blocked: 0,
-      globalTopPerMinute: 8,
-      globalLookupsToday: 8,
+      isolateTopPerMinute: 8,
+      isolateLookupsToday: 8,
       errors: 1,
     });
     const text = JSON.stringify(log.mock.calls);
@@ -250,6 +259,159 @@ describe('TimetableLookupGuard', () => {
     vi.advanceTimersByTime(60 * 1000);
     await guard('enforce', OTHER).consume();
     expect(log.mock.calls[0][0]).toMatchObject({ mode: 'enforce', overLimit: 1, blocked: 2, blockedBeforeLookup: 1 });
+  });
+});
+
+describe('TimetableLookupGuard: IPv6 /48 とKVの読み取り', () => {
+  const v6 = (third: number, fourth: number): ClientKey =>
+    clientKeyFromAddress(`2001:db8:${third.toString(16)}:${fourth.toString(16)}::1`);
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-31T00:00:00Z'));
+    resetTimetableLookupLimiterState();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('同じ /48 の別々の /64 からのD1への問い合わせは、/48 の上限で止める（enforce）', async () => {
+    for (let i = 0; i < PER_PREFIX_LIMIT_PER_MINUTE; i++) {
+      await guard('enforce', v6(1, i + 1), new MemoryLookupCounter()).consume();
+    }
+    await expect(
+      guard('enforce', v6(1, 0xffff), new MemoryLookupCounter()).consume()
+    ).rejects.toBeInstanceOf(TooManyRequestsError);
+    // 別の /48 は止めない
+    await expect(guard('enforce', v6(2, 1), new MemoryLookupCounter()).consume()).resolves.toBeUndefined();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await expect(guard('enforce', v6(1, 0xffff), new MemoryLookupCounter()).consume()).resolves.toBeUndefined();
+  });
+
+  it('/48 の上限を超えても、同じ /48 の /64 をKVを読む前に止めたままにはしない', async () => {
+    for (let i = 0; i < PER_PREFIX_LIMIT_PER_MINUTE + 5; i++) {
+      await guard('enforce', v6(1, i + 1), new MemoryLookupCounter()).consume().catch(() => {});
+    }
+    await expect(guard('enforce', v6(1, 1)).precheck()).resolves.toBeUndefined();
+    await expect(guard('enforce', v6(1, 1)).consumeCacheRead()).resolves.toBeUndefined();
+  });
+
+  it('覚えるキーの数を超えた後に来た利用者は、enforce でも止めず、止めたままにもしない', async () => {
+    for (let i = 0; i < 5000; i++) {
+      await guard('enforce', { source: 'ipv4', key: `v4:k${i}` }, new MemoryLookupCounter()).consume();
+    }
+    for (let i = 0; i < PER_KEY_LIMIT_PER_MINUTE + 5; i++) {
+      await expect(
+        guard('enforce', { source: 'ipv4', key: `v4:late${i}` }, new MemoryLookupCounter()).consume()
+      ).resolves.toBeUndefined();
+    }
+    await expect(guard('enforce', OTHER, new MemoryLookupCounter()).consume()).resolves.toBeUndefined();
+    await expect(guard('enforce', OTHER).consumeCacheRead()).resolves.toBeUndefined();
+  });
+
+  it('KVを読む検索をキーごとに数え、上限を超えたら止める（enforce）。D1の件数には入れない', async () => {
+    const c = counter([]);
+    for (let i = 0; i < KV_PER_KEY_LIMIT_PER_MINUTE; i++) {
+      await guard('enforce', CLIENT, c).consumeCacheRead();
+    }
+    expect(c.hit).not.toHaveBeenCalled();
+    await expect(guard('enforce', CLIENT, c).consumeCacheRead()).rejects.toBeInstanceOf(TooManyRequestsError);
+    await expect(guard('enforce', OTHER, c).consumeCacheRead()).resolves.toBeUndefined();
+    // KVの上限を超えても、D1のキーごとの上限で止めたままにはしない
+    await expect(guard('enforce', CLIENT, c).precheck()).resolves.toBeUndefined();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await expect(guard('enforce', CLIENT, c).consumeCacheRead()).resolves.toBeUndefined();
+  });
+
+  it('KVを読む検索も、同じ /48 の別々の /64 は /48 の上限で止める（enforce）', async () => {
+    for (let i = 0; i < KV_PER_PREFIX_LIMIT_PER_MINUTE; i++) {
+      await guard('enforce', v6(1, i + 1)).consumeCacheRead();
+    }
+    await expect(guard('enforce', v6(1, 0xffff)).consumeCacheRead()).rejects.toBeInstanceOf(TooManyRequestsError);
+    await expect(guard('enforce', v6(2, 1)).consumeCacheRead()).resolves.toBeUndefined();
+  });
+
+  it('KVを読む検索の isolate ごとの上限は、利用者のキーに依らず止める（enforce）', async () => {
+    for (let i = 0; i < ISOLATE_KV_LIMIT_PER_MINUTE; i++) {
+      await guard('off', { source: 'ipv4', key: `v4:10.0.${i >> 8}.${i & 0xff}` }, counter([]), 'enforce').consumeCacheRead();
+    }
+    await expect(guard('off', OTHER, counter([]), 'enforce').consumeCacheRead()).rejects.toBeInstanceOf(
+      TooManyRequestsError
+    );
+    // D1の isolate ごとの上限とは別に数える
+    await expect(guard('off', OTHER, counter([]), 'enforce').consume()).resolves.toBeUndefined();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await expect(guard('off', OTHER, counter([]), 'enforce').consumeCacheRead()).resolves.toBeUndefined();
+  });
+
+  it('log では KV・/48 の上限を超えても止めない', async () => {
+    for (let i = 0; i < Math.max(KV_PER_PREFIX_LIMIT_PER_MINUTE, ISOLATE_KV_LIMIT_PER_MINUTE) + 5; i++) {
+      await expect(guard('log', v6(1, (i % 200) + 1), counter([]), 'log').consumeCacheRead()).resolves.toBeUndefined();
+    }
+    for (let i = 0; i < PER_PREFIX_LIMIT_PER_MINUTE + 5; i++) {
+      await expect(guard('log', v6(3, i + 1), new MemoryLookupCounter(), 'off').consume()).resolves.toBeUndefined();
+    }
+  });
+
+  it('集計に、KVを読んだ検索のキーの種類ごとの件数と、各上限を超えた件数を出す。キーは出さない', async () => {
+    const log = vi.mocked(console.log);
+    await guard('log', CLIENT, counter([]), 'log').consumeCacheRead();
+    await guard('log', CLIENT, counter([]), 'log').consumeCacheRead();
+    await guard('log', v6(1, 1), counter([]), 'log').consumeCacheRead();
+    await guard('log', { source: 'shared-cloudflare', key: 'shared:cloudflare' }, counter([]), 'log').consumeCacheRead();
+    await guard('log', { source: 'shared-unknown', key: 'shared:unknown' }, counter([]), 'log').consumeCacheRead();
+    const g = guard('log', v6(1, 1), new MemoryLookupCounter(), 'log');
+    await g.consumeCacheRead();
+    await g.consume();
+    vi.advanceTimersByTime(60 * 1000);
+    await guard('log', OTHER, counter([]), 'log').consume();
+
+    expect(log).toHaveBeenCalledOnce();
+    expect(log.mock.calls[0][0]).toMatchObject({
+      isolateMode: 'log',
+      requests: 6,
+      kvLookups: 6,
+      kvLookupsIpv4: 2,
+      kvLookupsIpv6: 2,
+      kvLookupsSharedCloudflare: 1,
+      kvLookupsSharedUnknown: 1,
+      lookups: 1,
+      lookupsIpv6: 1,
+      kvOverLimit: 0,
+      kvPrefixOverLimit: 0,
+      prefixOverLimit: 0,
+      untrackedLookups: 0,
+      isolateKvTopPerMinute: 6,
+      isolateKvOverLimit: 0,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/203\.0\.113|198\.51\.100|2001:db8|shared:/);
+  });
+
+  it('集計に、上限を超えた件数と覚えきれなかった件数を出す', async () => {
+    const log = vi.mocked(console.log);
+    for (let i = 0; i < KV_PER_KEY_LIMIT_PER_MINUTE + 2; i++) {
+      await guard('log', CLIENT, counter([]), 'log').consumeCacheRead();
+    }
+    for (let i = 0; i < PER_PREFIX_LIMIT_PER_MINUTE + 3; i++) {
+      await guard('log', v6(1, i + 1), new MemoryLookupCounter(), 'off').consume();
+    }
+    for (let i = 0; i < 5000; i++) {
+      await guard('log', { source: 'ipv4', key: `v4:k${i}` }, new MemoryLookupCounter(), 'off').consume();
+    }
+    vi.advanceTimersByTime(60 * 1000);
+    await guard('log', OTHER, counter([]), 'log').consume();
+    expect(log.mock.calls[0][0]).toMatchObject({
+      kvOverLimit: 2,
+      prefixOverLimit: 3,
+      untrackedLookups: PER_PREFIX_LIMIT_PER_MINUTE + 3,
+      isolateKvOverLimit: 0,
+    });
   });
 });
 
@@ -283,12 +445,15 @@ describe('MemoryLookupCounter', () => {
     expect(await c.hit('a')).toBe(false);
   });
 
-  it('覚えるキーの数を超えた分は、まとめて数える', async () => {
+  it('覚えるキーの数を超えて新しく来たキーは、ほかのキーとまとめて止めない', async () => {
     const c = new MemoryLookupCounter(2);
     for (let i = 0; i < 5000; i++) await c.hit(`k${i}`);
-    expect(await c.hit('new1')).toBe(true);
-    expect(await c.hit('new2')).toBe(true);
-    expect(await c.hit('new3')).toBe(false);
+    for (let i = 0; i < 10; i++) {
+      expect(await c.hit(`new${i}`)).toBe(true);
+    }
+    // 覚えているキーは引き続き数える
+    expect(await c.hit('k0')).toBe(true);
+    expect(await c.hit('k0')).toBe(false);
   });
 });
 
@@ -325,10 +490,22 @@ describe('createTimetableLookupGuard', () => {
     expect(c.kind).toBe('binding');
   });
 
-  it('未設定なら利用者ごと・全体とも log として動く', async () => {
+  it('未設定なら利用者ごと・isolate ごとも log として動く', async () => {
     const g = createTimetableLookupGuard({}, CLIENT);
-    for (let i = 0; i <= Math.max(PER_KEY_LIMIT_PER_MINUTE, GLOBAL_LIMIT_PER_MINUTE); i++) {
+    for (let i = 0; i <= Math.max(PER_KEY_LIMIT_PER_MINUTE, ISOLATE_LIMIT_PER_MINUTE); i++) {
       await expect(g.consume()).resolves.toBeUndefined();
     }
+    for (let i = 0; i <= Math.max(KV_PER_KEY_LIMIT_PER_MINUTE, ISOLATE_KV_LIMIT_PER_MINUTE); i++) {
+      await expect(g.consumeCacheRead()).resolves.toBeUndefined();
+    }
+  });
+
+  it('isolate の上限は isolateMode で切り替える', async () => {
+    for (let i = 0; i < ISOLATE_LIMIT_PER_MINUTE; i++) {
+      await createTimetableLookupGuard({ mode: 'off', isolateMode: 'enforce' }, CLIENT).consume();
+    }
+    await expect(
+      createTimetableLookupGuard({ mode: 'off', isolateMode: 'enforce' }, CLIENT).consume()
+    ).rejects.toBeInstanceOf(TooManyRequestsError);
   });
 });

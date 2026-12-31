@@ -112,7 +112,7 @@ describe('時刻表のキャッシュ外検索の回数制限（Workerエント�
     expect(limit).toHaveBeenNthCalledWith(2, { key: 'shared:cloudflare' });
   });
 
-  it('isolateメモリやKVに当たる検索は数えない', async () => {
+  it('isolateメモリやKVに当たる検索は、D1への問い合わせのバインディングでは数えない', async () => {
     const { env, limit } = makeEnv('enforce', false, { kvHit: true });
 
     expect((await getTrips(env, '203.0.113.7')).status).toBe(200);

@@ -47,7 +47,7 @@ jobs:
           # SENTRY_ENVIRONMENT: Sentry上で本番イベントと混ざらないように分離
           # RATE_LIMIT_*: プレビューは回数制限を記録だけにし（本番の設定に依らない）、
           # Rate Limiting バインディングを使わずisolateメモリで数える（本番とカウンタを共有しない）
-          pnpm wrangler deploy --name ${{ steps.sanitize.outputs.worker_name }} --var REALTIME_POLLER_ENABLED:false CACHE_WRITE_DISABLED:true DEBUG_MODE:true SENTRY_ENVIRONMENT:preview SENTRY_TRACES_SAMPLE_RATE:1.0 RATE_LIMIT_MODE:log RATE_LIMIT_GLOBAL_MODE:log RATE_LIMIT_COUNTER:memory
+          pnpm wrangler deploy --name ${{ steps.sanitize.outputs.worker_name }} --var REALTIME_POLLER_ENABLED:false CACHE_WRITE_DISABLED:true DEBUG_MODE:true SENTRY_ENVIRONMENT:preview SENTRY_TRACES_SAMPLE_RATE:1.0 RATE_LIMIT_MODE:log RATE_LIMIT_ISOLATE_MODE:log RATE_LIMIT_COUNTER:memory
 
       - name: Comment on PR
         uses: actions/github-script@v7

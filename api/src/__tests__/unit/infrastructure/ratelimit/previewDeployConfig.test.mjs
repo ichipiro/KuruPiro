@@ -9,9 +9,9 @@ const workflow = readFileSync(
 const deployLine = workflow.split('\n').find((line) => line.includes('wrangler deploy')) ?? '';
 
 describe('プレビューWorkerのデプロイ設定', () => {
-  it('回数制限は利用者ごと・全体とも記録だけに固定する', () => {
+  it('回数制限は利用者ごと・isolate ごとも記録だけに固定する', () => {
     expect(deployLine).toContain('RATE_LIMIT_MODE:log');
-    expect(deployLine).toContain('RATE_LIMIT_GLOBAL_MODE:log');
+    expect(deployLine).toContain('RATE_LIMIT_ISOLATE_MODE:log');
   });
 
   it('Rate Limiting バインディングを使わず、本番とカウンタを共有しない', () => {
