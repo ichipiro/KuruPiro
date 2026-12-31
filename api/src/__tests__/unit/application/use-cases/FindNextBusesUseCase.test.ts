@@ -33,6 +33,7 @@ describe('FindNextBusesUseCase', () => {
     mockStopTimeRepo = {
       findByTripId: vi.fn().mockResolvedValue([]),
       findByTripIds: vi.fn().mockResolvedValue(new Map()),
+      findStopSequences: vi.fn().mockResolvedValue(new Map()),
       findByStopId: vi.fn(),
       findByTripAndStop: vi.fn(),
     } as unknown as IStopTimeRepository;
@@ -429,14 +430,7 @@ it('深夜0〜2時台は前日サービスの25:xx便を正しい残り時間で
       expect(result[0].scheduledArrival).toBe('10:30');
     });
 
-    it('should fetch stop times for all trips in a single query when filtering by via stops', async () => {
-      const buildStopTimes = (tripId: string) =>
-        ['origin_stop', 'via_stop', 'dest_stop'].map((stopId, index) => ({
-          tripId: { value: tripId },
-          stopId: { value: stopId },
-          sequence: index + 1,
-        }));
-
+    it('経由地で絞るとき、全便の判定に要る停留所の停車順序だけを1回で取得する', async () => {
       const mockResults: TripSearchResult[] = ['trip1', 'trip2'].map((tripId, i) => ({
         tripId,
         arrivalTime: GTFSTime.fromString(`10:3${i}:00`),
@@ -446,13 +440,19 @@ it('深夜0〜2時台は前日サービスの25:xx便を正しい残り時間で
         destinationLabel: '終点',
         serviceId: 'weekday',
       }));
+      const sequences = () =>
+        new Map([
+          ['origin_stop', 1],
+          ['via_stop', 2],
+          ['dest_stop', 3],
+        ]);
 
       vi.mocked(mockTripFinder.findTrips).mockResolvedValue(mockResults);
       vi.mocked(mockRealtimeRepo.getTripUpdatesForTrips).mockResolvedValue(new Map());
-      vi.mocked(mockStopTimeRepo.findByTripIds).mockResolvedValue(
+      vi.mocked(mockStopTimeRepo.findStopSequences).mockResolvedValue(
         new Map([
-          ['trip1', buildStopTimes('trip1') as any],
-          ['trip2', buildStopTimes('trip2') as any],
+          ['trip1', sequences()],
+          ['trip2', sequences()],
         ])
       );
 
@@ -471,13 +471,18 @@ it('深夜0〜2時台は前日サービスの25:xx便を正しい残り時間で
         [StopId.fromString('via_stop')]
       );
 
-      expect(mockStopTimeRepo.findByTripIds).toHaveBeenCalledOnce();
+      expect(mockStopTimeRepo.findStopSequences).toHaveBeenCalledOnce();
+      const [tripIds, stopIds] = vi.mocked(mockStopTimeRepo.findStopSequences).mock.calls[0];
+      expect(tripIds.map((id) => id.value)).toEqual(['trip1', 'trip2']);
+      expect(stopIds.map((id) => id.value)).toEqual(['origin_stop', 'via_stop', 'dest_stop']);
+      // 便の全停車地は読まない
+      expect(mockStopTimeRepo.findByTripIds).not.toHaveBeenCalled();
       expect(mockStopTimeRepo.findByTripId).not.toHaveBeenCalled();
       expect(result.map((bus) => bus.tripId)).toEqual(['trip1', 'trip2']);
     });
 
     it('should exclude trips that do not pass the via stop', async () => {
-      const mockResults: TripSearchResult[] = ['trip1', 'trip2'].map((tripId, i) => ({
+      const mockResults: TripSearchResult[] = ['trip1', 'trip2', 'trip3'].map((tripId, i) => ({
         tripId,
         arrivalTime: GTFSTime.fromString(`10:3${i}:00`),
         stopSequence: 1,
@@ -489,24 +494,32 @@ it('深夜0〜2時台は前日サービスの25:xx便を正しい残り時間で
 
       vi.mocked(mockTripFinder.findTrips).mockResolvedValue(mockResults);
       vi.mocked(mockRealtimeRepo.getTripUpdatesForTrips).mockResolvedValue(new Map());
-      vi.mocked(mockStopTimeRepo.findByTripIds).mockResolvedValue(
+      vi.mocked(mockStopTimeRepo.findStopSequences).mockResolvedValue(
         new Map([
           [
             'trip1',
-            ['origin_stop', 'via_stop', 'dest_stop'].map((stopId, index) => ({
-              tripId: { value: 'trip1' },
-              stopId: { value: stopId },
-              sequence: index + 1,
-            })) as any,
+            new Map([
+              ['origin_stop', 1],
+              ['via_stop', 2],
+              ['dest_stop', 3],
+            ]),
           ],
           // trip2 は経由地を通らない
           [
             'trip2',
-            ['origin_stop', 'dest_stop'].map((stopId, index) => ({
-              tripId: { value: 'trip2' },
-              stopId: { value: stopId },
-              sequence: index + 1,
-            })) as any,
+            new Map([
+              ['origin_stop', 1],
+              ['dest_stop', 2],
+            ]),
+          ],
+          // trip3 は経由地を目的地の後に通る（順序が違う）
+          [
+            'trip3',
+            new Map([
+              ['origin_stop', 1],
+              ['dest_stop', 2],
+              ['via_stop', 3],
+            ]),
           ],
         ])
       );

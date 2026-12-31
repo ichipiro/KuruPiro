@@ -6,6 +6,7 @@ import { CachedStopNameRepository } from '@/infrastructure/persistence/repositor
 import { DrizzleRouteRepository } from '@/infrastructure/persistence/repositories/DrizzleRouteRepository';
 import { DrizzleTripRepository } from '@/infrastructure/persistence/repositories/DrizzleTripRepository';
 import { DrizzleStopTimeRepository } from '@/infrastructure/persistence/repositories/DrizzleStopTimeRepository';
+import { CachedStopTimeRepository } from '@/infrastructure/persistence/repositories/CachedStopTimeRepository';
 import { DrizzleCalendarRepository } from '@/infrastructure/persistence/repositories/DrizzleCalendarRepository';
 import { SnapshotRealtimeRepository } from '@/infrastructure/external/realtime/SnapshotRealtimeRepository';
 import { TripFinderService } from '@/domain/services/TripFinderService';
@@ -88,7 +89,10 @@ export class ServiceFactory {
 
   getStopTimeRepository(): IStopTimeRepository {
     if (!this.stopTimeRepo) {
-      this.stopTimeRepo = new DrizzleStopTimeRepository(this.env.DB);
+      // 経由地フィルタの停車順序はisolateメモリでキャッシュし、同じ組をD1へ問い合わせ直さない
+      this.stopTimeRepo = new CachedStopTimeRepository(
+        new DrizzleStopTimeRepository(this.env.DB)
+      );
     }
     return this.stopTimeRepo;
   }
