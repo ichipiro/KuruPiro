@@ -10,7 +10,6 @@ import { SnapshotRealtimeRepository } from '@/infrastructure/external/realtime/S
 import { TripFinderService } from '@/domain/services/TripFinderService';
 import { TimeCalculationService } from '@/domain/services/TimeCalculationService';
 import { FindNextBusesUseCase } from '@/application/use-cases/FindNextBusesUseCase';
-import { GetStopNameUseCase } from '@/application/use-cases/GetStopNameUseCase';
 import { GetTripsUseCase } from '@/application/use-cases/GetTripsUseCase';
 import { BatchTripsUseCase } from '@/application/use-cases/BatchTripsUseCase';
 import { ForceUpdateRealtimeUseCase } from '@/application/use-cases/ForceUpdateRealtimeUseCase';
@@ -163,10 +162,6 @@ export class ServiceFactory {
       this.getStopTimeRepository(),
       this.getRealtimeRepository()
     );
-  }
-
-  getGetStopNameUseCase(): GetStopNameUseCase {
-    return new GetStopNameUseCase(this.getStopRepository());
   }
 
   getGetTripsUseCase(): GetTripsUseCase {

@@ -1,6 +1,5 @@
 import type { Context } from 'hono';
 import type { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
-import { StopId } from '@/domain/value-objects/identifiers';
 import * as GetTripsQueryParser from '@/presentation/requests/GetTripsQueryParser';
 import * as BatchTripsBodyParser from '@/presentation/requests/BatchTripsBodyParser';
 import * as BusResponseMapper from '@/presentation/responses/BusResponseMapper';
@@ -79,14 +78,5 @@ export class HealthController {
       realtime: true,
       ageSeconds: Math.max(0, Math.floor((Date.now() - updatedAt) / 1000)),
     });
-  }
-}
-
-export class StopController {
-  static async getStopInfo(c: Context): Promise<Response> {
-    const stopId = StopId.fromString(c.req.param('stop_id'));
-    const factory = c.get('factory') as ServiceFactory;
-    const dto = await factory.getGetStopNameUseCase().execute(stopId);
-    return c.json({ stop_id: stopId.value, name: dto.stopName });
   }
 }

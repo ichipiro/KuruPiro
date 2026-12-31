@@ -6,7 +6,6 @@ import { sentryOptions } from '@/sentry';
 import { injectServiceFactory } from '@/presentation/middleware';
 import { BadRequestError } from '@/presentation/errors';
 import { BusController } from '@/presentation/controllers';
-import { StopController } from '@/presentation/controllers';
 import { DebugController } from '@/presentation/controllers';
 import { HealthController } from '@/presentation/controllers';
 import type { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
@@ -52,22 +51,25 @@ app.get('/', (c) => {
 // 外形監視用: リアルタイム提供が止まっているとき(未取得・5分上限超過)に503を返す
 app.get('/api/health', HealthController.getHealth);
 
-// デバッグ用エンドポイント（ワイルドカードより先に定義）
+// デバッグ用エンドポイントは DEBUG_MODE 環境（プレビュー・ローカル）でのみ有効。
+// 本番の [vars] には DEBUG_MODE が無いため、配下はすべて404になる
+app.use('/api/debug/*', async (c, next) => {
+  if (c.env.DEBUG_MODE !== 'true') {
+    return c.json({ error: 'Not found' }, 404);
+  }
+  await next();
+});
 app.post('/api/debug/update-realtime', DebugController.updateRealtime);
 app.get('/api/debug/cache-info', DebugController.getCacheInfo);
 app.get('/api/debug/realtime/:trip_id', DebugController.getRealtimeDetail);
 
 // Sentry疎通確認用（DEBUG_MODE環境のみ）。onError→captureExceptionの実経路を通す
-app.get('/api/debug/sentry-test', (c) => {
-  if (c.env.DEBUG_MODE !== 'true') {
-    return c.json({ error: 'Not found' }, 404);
-  }
+app.get('/api/debug/sentry-test', () => {
   throw new Error(`Sentry test error ${new Date().toISOString()}`);
 });
 
 app.get('/api/trips', BusController.getTrips);
 app.post('/api/trips/batch', BusController.batchTrips);
-app.get('/api/stops/:stop_id', StopController.getStopInfo);
 
 // グローバルエラーハンドラー
 //
