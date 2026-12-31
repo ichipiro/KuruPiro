@@ -41,12 +41,42 @@ describe('BatchTripsBodyParser', () => {
     ).rejects.toThrow(BadRequestError);
   });
 
-  it('クエリ数は10件まで、超過は400', async () => {
+  it('クエリ数は4件まで、超過は400', async () => {
     const query = { origin: 'a', destination: 'b' };
-    await expect(parse(contextWithBody(Array(10).fill(query)))).resolves.toHaveLength(10);
-    await expect(parse(contextWithBody(Array(11).fill(query)))).rejects.toThrow(
+    await expect(parse(contextWithBody(Array(4).fill(query)))).resolves.toHaveLength(4);
+    await expect(parse(contextWithBody(Array(5).fill(query)))).rejects.toThrow(
       BadRequestError
     );
+  });
+
+  it('destinationは4件まで、超過は400', async () => {
+    await expect(
+      parse(contextWithBody([{ origin: 'a', destination: 'w,x,y,z' }]))
+    ).resolves.toHaveLength(1);
+    await expect(
+      parse(contextWithBody([{ origin: 'a', destination: 'v,w,x,y,z' }]))
+    ).rejects.toThrow(BadRequestError);
+  });
+
+  it('サイネージのリクエスト（2クエリ・目的地2件・limit 20）をそのまま受け付ける', async () => {
+    const result = await parse(
+      contextWithBody([
+        { origin: '22030_2', destination: '51240_,10_', limit: 20 },
+        { origin: '24140_1', destination: '51240_,10_', limit: 20 },
+      ])
+    );
+    expect(result.map((q) => q.originId.value)).toEqual(['22030_2', '24140_1']);
+    expect(result[0].destinationIds.map((id) => id.value)).toEqual(['51240_', '10_']);
+    expect(result[0].limit).toBe(20);
+  });
+
+  it.each([
+    ['originに記号', { origin: '22030_2;', destination: '51240_' }],
+    ['originが33文字以上', { origin: '1'.repeat(33), destination: '51240_' }],
+    ['destinationに記号', { origin: '22030_2', destination: '51240_,10_*' }],
+    ['viaに記号', { origin: '22030_2', destination: '51240_', via: 'a.b' }],
+  ])('停留所IDの形式: %sは400', async (_label, query) => {
+    await expect(parse(contextWithBody([query]))).rejects.toThrow(BadRequestError);
   });
 
   it('カンマ入りのoriginは黙って空を返さず400で知らせる', async () => {

@@ -1,49 +1,21 @@
 import type { Context } from 'hono';
-import { StopId } from '@/domain/value-objects/identifiers';
 import { JSTDateTime } from '@/domain/value-objects/time';
 import { BadRequestError } from '@/presentation/errors';
+import { parseStopIdList, parseOptionalStopIdList } from '@/presentation/requests/stopIdInput';
 import type { GetTripsQuery } from '@/application/use-cases/GetTripsUseCase';
 
 /**
- * origin/destinationに指定できる停留所IDの最大数
+ * origin・destinationに指定できる停留所IDの最大数
  *
- * 検索はorigin×destinationの直積で走り、未知の組み合わせは
- * それぞれD1クエリになる。個数に上限がないと1リクエストで
- * D1・KVの無料枠を大きく消費できてしまうため、実利用
- * （フロント・サイネージとも2×2以下）に余裕を持たせた値で打ち切る。
+ * 検索はorigin×destinationの直積で走るため、実利用
+ * （トップページは出発地2 × 目的地1、開発中の画面は出発地2 × 目的地4）に
+ * 合わせた値で打ち切る。最大 2 × 4 = 8組。
  */
-const MAX_STOP_IDS = 5;
+const MAX_ORIGIN_IDS = 2;
+const MAX_DESTINATION_IDS = 4;
 
 /** viaに指定できる停留所IDの最大数 */
 const MAX_VIA_IDS = 3;
-
-function parseStopIds(value: string, name: string): StopId[] {
-  const ids = value
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  // 「origin=,」のようにパラメータは存在するがフィルタ後に空になる入力を
-  // 素通しすると、後段で originIds[0] が undefined になり500で落ちる
-  if (ids.length === 0) {
-    throw new BadRequestError(`${name} must contain at least one stop id`);
-  }
-  if (ids.length > MAX_STOP_IDS) {
-    throw new BadRequestError(`${name} accepts at most ${MAX_STOP_IDS} stop ids`);
-  }
-  return ids.map((id) => StopId.fromString(id));
-}
-
-function parseVia(viaParam: string | undefined): StopId[] | undefined {
-  if (!viaParam || viaParam.trim().length === 0) return undefined;
-  const ids = viaParam
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-  if (ids.length > MAX_VIA_IDS) {
-    throw new BadRequestError(`via accepts at most ${MAX_VIA_IDS} stop ids`);
-  }
-  return ids.length > 0 ? ids.map((id) => StopId.fromString(id)) : undefined;
-}
 
 function parseLimit(limitParam: string | undefined, defaultValue = 5): number {
   const parsed = Number.parseInt(limitParam ?? String(defaultValue), 10);
@@ -64,9 +36,9 @@ export function parse(c: Context): GetTripsQuery {
   }
 
   return {
-    originIds: parseStopIds(originParam, 'origin'),
-    destinationIds: parseStopIds(destinationParam, 'destination'),
-    viaIds: parseVia(c.req.query('via')),
+    originIds: parseStopIdList(originParam, 'origin', MAX_ORIGIN_IDS),
+    destinationIds: parseStopIdList(destinationParam, 'destination', MAX_DESTINATION_IDS),
+    viaIds: parseOptionalStopIdList(c.req.query('via'), 'via', MAX_VIA_IDS),
     limit: parseLimit(c.req.query('limit')),
     currentDateTime: JSTDateTime.now(),
   };
