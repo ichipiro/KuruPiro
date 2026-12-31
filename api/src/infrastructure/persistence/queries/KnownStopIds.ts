@@ -13,7 +13,7 @@ export interface KnownStopsChecker {
    * 出発地・目的地がどちらも存在するか
    *
    * 目的地が `_` で終わる場合は前方一致（その接頭辞で始まる停留所が1つでもあるか）。
-   * 一覧がまだ無いときは true を返す（判定できない場合は検索を止めない）。
+   * 一覧がまだ無いとき・古すぎるときは true を返す（判定できない場合は検索を止めない）。
    */
   hasPair(originStopId: StopId, destinationStopId: StopId): Promise<boolean>;
 }
@@ -25,6 +25,15 @@ export interface KnownStopsChecker {
  * 停留所名のメモリキャッシュ（CachedStopNameRepository）と同じ保持時間にそろえる。
  */
 const LIST_TTL_MS = 60 * 60 * 1000;
+
+/**
+ * 判定に使ってよい一覧の古さの上限（ミリ秒）: 24時間
+ *
+ * 読み直しが失敗し続けると古い一覧が残り続け、ダイヤ改正で追加された
+ * 停留所の組が空の結果になったままになる。これより古い一覧では判定せずに通す
+ * （読み直しは続け、成功すれば判定を再開する）。
+ */
+const MAX_LIST_AGE_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 読み込みを始めてから、次の読み込みを始めないでおく時間（ミリ秒）
@@ -97,6 +106,7 @@ function recordRejection(): void {
  *
  * 判定のためにD1の応答を待つことはしない。一覧が無いときは判定せずに通し、
  * 古くなった一覧はそのまま使いながら、読み込みを裏（waitUntil）で行う。
+ * 24時間より古い一覧では判定しない（読み直しが失敗し続けた場合の保険）。
  * D1が遅い・応答しないときでも、KVに載っている組み合わせの応答は遅くならない。
  */
 export class D1KnownStopIds implements KnownStopsChecker {
@@ -107,10 +117,11 @@ export class D1KnownStopIds implements KnownStopsChecker {
 
   async hasPair(originStopId: StopId, destinationStopId: StopId): Promise<boolean> {
     const known = state;
-    if (!known || Date.now() - known.loadedAt >= LIST_TTL_MS) {
+    const age = known ? Date.now() - known.loadedAt : Infinity;
+    if (age >= LIST_TTL_MS) {
       this.refreshInBackground();
     }
-    if (!known) return true;
+    if (!known || age >= MAX_LIST_AGE_MS) return true;
     const dest = destinationStopId.value;
     const exists =
       known.ids.has(originStopId.value) &&
