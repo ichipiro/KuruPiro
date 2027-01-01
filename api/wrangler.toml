@@ -18,6 +18,8 @@ SENTRY_TRACES_SAMPLE_RATE = "0.05"
 # 時刻表のキャッシュ外検索（KVの読み取りとD1への問い合わせ）の回数制限。
 # "log" は数えて Workers Logs に集計を出すだけで止めない。"enforce" で上限超過を429にする。
 # "off" で数えない。RATE_LIMIT_MODE は利用者ごと、RATE_LIMIT_ISOLATE_MODE は isolate ごとの上限。
+# RATE_LIMIT_ISOLATE_MODE=enforce で止めるのは、D1へ問い合わせる直前の isolate ごとの上限だけ
+# （isolate ごとのKVの読み取りは数えて記録するだけ）。
 # isolate ごとの上限は isolate ごとに数えるので、アカウント全体の量（D1・KVの日次の枠）を
 # 守る保証にはならない。全体の量は Workers Logs の集計を全 isolate について合計して見る。
 # プレビューのデプロイ（deploy-preview-worker.yml）はどちらも "log" に固定している

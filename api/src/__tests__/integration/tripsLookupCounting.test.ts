@@ -11,6 +11,9 @@ import {
   PER_PREFIX_LIMIT_PER_MINUTE,
   KV_PER_KEY_LIMIT_PER_MINUTE,
   ISOLATE_LIMIT_PER_MINUTE,
+  ISOLATE_KV_LIMIT_PER_MINUTE,
+  DUPLICATE_PER_KEY_LIMIT_PER_MINUTE,
+  KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE,
 } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
 import type { Env } from '@/types';
@@ -206,6 +209,79 @@ describe('キャッシュ外検索の数え方（Workerエントリ・メモリ�
 
     clearTimetableMemoryCache();
     expect((await webDefault(env, '203.0.113.60')).status).toBe(200);
+  });
+
+  it('isolate ごとのKVの読み取りが目安を超えても、KVに載っている組は返す', async () => {
+    kvGet.mockImplementation(async () => cachedTrips);
+    const env = makeEnv({ RATE_LIMIT_ISOLATE_MODE: 'enforce' });
+    for (const ip of ['198.51.100.1', '198.51.100.2', '198.51.100.3']) {
+      await statuses(7, () => freshBatch(env, ip));
+    }
+    expect(kvGet.mock.calls.length).toBeGreaterThan(ISOLATE_KV_LIMIT_PER_MINUTE);
+
+    expect((await webDefault(env, '203.0.113.70')).status).toBe(200);
+  });
+
+  describe('メモリに載る前に、同じアドレスから同じ組へのリクエストが重なる場合', () => {
+    const delayed = <T>(value: T) =>
+      new Promise<T>((resolve) => setTimeout(() => resolve(value), 30));
+    const burst = async (env: Env, n: number, ip = '192.0.2.10') =>
+      (await Promise.all(Array.from({ length: n }, () => webDefault(env, ip)))).map((r) => r.status);
+
+    beforeEach(() => {
+      d1Lookups.mockImplementation(() => delayed([]));
+    });
+
+    it('KVに組が無い場合、30件が同時に来ても止めず、その後も止めたままにしない', async () => {
+      kvGet.mockImplementation(() => delayed(null));
+      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_ISOLATE_MODE: 'enforce' });
+
+      const result = await burst(env, 30);
+
+      expect(result.every((s) => s === 200)).toBe(true);
+      clearTimetableMemoryCache();
+      expect((await webDefault(env, '192.0.2.10')).status).toBe(200);
+    });
+
+    it('KVに組がある場合、80件が同時に来ても止めず、その後も止めたままにしない', async () => {
+      kvGet.mockImplementation(() => delayed(cachedTrips));
+      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce', RATE_LIMIT_ISOLATE_MODE: 'enforce' });
+
+      const result = await burst(env, 80);
+
+      expect(result.every((s) => s === 200)).toBe(true);
+      clearTimetableMemoryCache();
+      expect((await webDefault(env, '192.0.2.10')).status).toBe(200);
+    });
+
+    it('KVに組が無い場合も、D1への問い合わせの重複の上限を超えた分は止める', async () => {
+      kvGet.mockImplementation(() => delayed(null));
+      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce' });
+
+      const result = await burst(env, DUPLICATE_PER_KEY_LIMIT_PER_MINUTE);
+
+      expect(result).toContain(429);
+      expect(d1Lookups.mock.calls.length).toBeLessThanOrEqual(2 + DUPLICATE_PER_KEY_LIMIT_PER_MINUTE);
+    });
+
+    it('重複の上限を超える数が同時に来たら、超えた分は止める（別の組は止めない）', async () => {
+      kvGet.mockImplementation(() => delayed(cachedTrips));
+      const env = makeEnv({ RATE_LIMIT_MODE: 'enforce' });
+
+      const result = await burst(env, KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE);
+
+      expect(result).toContain(429);
+      // 組ごとの最初の1件と、重複の上限の分までしかKVを読まない
+      expect(kvGet.mock.calls.length).toBeLessThanOrEqual(2 + KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE);
+      const other = await worker.fetch!(
+        new Request('http://localhost/api/trips?origin=22030_2&destination=10_', {
+          headers: { 'CF-Connecting-IP': '192.0.2.10' },
+        }) as never,
+        env,
+        ctx
+      );
+      expect(other.status).toBe(200);
+    });
   });
 
   it('isolate ごとのD1の上限は、利用者のキーに依らずD1への問い合わせを抑える', async () => {

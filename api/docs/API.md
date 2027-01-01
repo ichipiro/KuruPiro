@@ -247,7 +247,7 @@ fetchNextBuses('stop_001', 'stop_010', 10, ['stop_005', 'stop_007'])
 
 ## レート制限
 
-時刻表の検索のうち、Worker のメモリ上のキャッシュに無い検索の件数を数えています。上限は利用者ごとのものと、Worker の実行単位（isolate）ごとのものがあります。isolate ごとの上限はアカウント全体の量を抑えるものではありません。
+時刻表の検索のうち、Worker のメモリ上のキャッシュに無い検索の件数を数えています。上限は利用者ごとのものと、Worker の実行単位（isolate）ごとのものがあります。`RATE_LIMIT_ISOLATE_MODE=enforce` で止めるのは、データベースを読みに行く直前の isolate ごとの上限だけです。isolate ごとの上限はアカウント全体の量を抑えるものではありません。
 
 - 既定（`RATE_LIMIT_MODE=log`、`RATE_LIMIT_ISOLATE_MODE=log`）では数えて記録するだけで、リクエストは止めません
 - `enforce` にすると、上限を超えたリクエストに `429 Too Many Requests`（`Retry-After: 60`）を返します

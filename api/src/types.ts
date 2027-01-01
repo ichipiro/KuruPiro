@@ -28,6 +28,7 @@ export interface Env {
   RATE_LIMIT_MODE?: string;
   /**
    * 利用者に依らない、isolate ごとの回数制限の動作（値は RATE_LIMIT_MODE と同じ。既定 "log"）。
+   * "enforce" で止めるのは、D1へ問い合わせる直前の isolate ごとの上限だけ（KVの読み取りは記録するだけ）。
    * isolate ごとに数えるので、アカウント全体の量を抑えるものではない
    */
   RATE_LIMIT_ISOLATE_MODE?: string;

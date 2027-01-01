@@ -16,6 +16,8 @@ import {
   ISOLATE_LIMIT_PER_MINUTE,
   ISOLATE_LIMIT_PER_DAY,
   ISOLATE_KV_LIMIT_PER_MINUTE,
+  DUPLICATE_PER_KEY_LIMIT_PER_MINUTE,
+  KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE,
 } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import type { LookupCounter, ClientKey, RateLimitMode } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 
@@ -336,18 +338,20 @@ describe('TimetableLookupGuard: IPv6 /48 とKVの読み取り', () => {
     await expect(guard('enforce', v6(2, 1)).consumeCacheRead()).resolves.toBeUndefined();
   });
 
-  it('KVを読む検索の isolate ごとの上限は、利用者のキーに依らず止める（enforce）', async () => {
-    for (let i = 0; i < ISOLATE_KV_LIMIT_PER_MINUTE; i++) {
-      await guard('off', { source: 'ipv4', key: `v4:10.0.${i >> 8}.${i & 0xff}` }, counter([]), 'enforce').consumeCacheRead();
+  it('KVを読む検索の isolate ごとの件数は、enforce でも記録するだけで止めない', async () => {
+    const log = vi.mocked(console.log);
+    for (let i = 0; i < ISOLATE_KV_LIMIT_PER_MINUTE + 5; i++) {
+      await expect(
+        guard('off', { source: 'ipv4', key: `v4:10.0.${i >> 8}.${i & 0xff}` }, counter([]), 'enforce').consumeCacheRead()
+      ).resolves.toBeUndefined();
     }
-    await expect(guard('off', OTHER, counter([]), 'enforce').consumeCacheRead()).rejects.toBeInstanceOf(
-      TooManyRequestsError
-    );
-    // D1の isolate ごとの上限とは別に数える
-    await expect(guard('off', OTHER, counter([]), 'enforce').consume()).resolves.toBeUndefined();
-
     vi.advanceTimersByTime(60 * 1000);
-    await expect(guard('off', OTHER, counter([]), 'enforce').consumeCacheRead()).resolves.toBeUndefined();
+    await guard('off', OTHER, counter([]), 'enforce').consume();
+    expect(log.mock.calls[0][0]).toMatchObject({
+      isolateKvTopPerMinute: ISOLATE_KV_LIMIT_PER_MINUTE + 5,
+      isolateKvOverLimit: 5,
+      isolateBlocked: 0,
+    });
   });
 
   it('log では KV・/48 の上限を超えても止めない', async () => {
@@ -411,6 +415,93 @@ describe('TimetableLookupGuard: IPv6 /48 とKVの読み取り', () => {
       prefixOverLimit: 3,
       untrackedLookups: PER_PREFIX_LIMIT_PER_MINUTE + 3,
       isolateKvOverLimit: 0,
+    });
+  });
+});
+
+describe('TimetableLookupGuard: 同じキー×同じ組の重複', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-31T00:00:00Z'));
+    resetTimetableLookupLimiterState();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('KVを読む検索: 同じ組の2件目以降はキーごとの上限に入れず、重複の上限で止める。キーは止めたままにしない', async () => {
+    const g = () => guard('enforce', CLIENT, new MemoryLookupCounter());
+    for (let i = 0; i < KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 1; i++) {
+      await g().consumeCacheRead('pair-a');
+    }
+    await expect(g().consumeCacheRead('pair-a')).rejects.toBeInstanceOf(TooManyRequestsError);
+    // 別の組・ほかのキーは止めない
+    await expect(g().consumeCacheRead('pair-b')).resolves.toBeUndefined();
+    await expect(guard('enforce', OTHER).consumeCacheRead('pair-a')).resolves.toBeUndefined();
+    await expect(g().precheck()).resolves.toBeUndefined();
+
+    vi.advanceTimersByTime(60 * 1000);
+    await expect(g().consumeCacheRead('pair-a')).resolves.toBeUndefined();
+  });
+
+  it('D1への問い合わせ: 同じ組の2件目以降はキーごとの上限に入れず、重複の上限で止める。キーは止めたままにしない', async () => {
+    const g = () => guard('enforce', CLIENT, new MemoryLookupCounter());
+    for (let i = 0; i < DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 1; i++) {
+      await g().consume('pair-a');
+    }
+    await expect(g().consume('pair-a')).rejects.toBeInstanceOf(TooManyRequestsError);
+    await expect(g().precheck()).resolves.toBeUndefined();
+    await expect(g().consume('pair-b')).resolves.toBeUndefined();
+  });
+
+  it('上限で止めた組は重複として扱わず、次も通常の上限で数える', async () => {
+    for (let i = 0; i < KV_PER_KEY_LIMIT_PER_MINUTE; i++) {
+      await guard('enforce').consumeCacheRead(`pair-${i}`);
+    }
+    await expect(guard('enforce').consumeCacheRead('pair-x')).rejects.toBeInstanceOf(TooManyRequestsError);
+    await expect(guard('enforce').consumeCacheRead('pair-x')).rejects.toBeInstanceOf(TooManyRequestsError);
+  });
+
+  it('D1への問い合わせの重複は、isolate ごとの上限に入れない', async () => {
+    for (let i = 0; i < ISOLATE_LIMIT_PER_MINUTE + 10; i++) {
+      await expect(guard('off', CLIENT, counter([]), 'enforce').consume('pair-a')).resolves.toBeUndefined();
+    }
+  });
+
+  it('組を渡さない問い合わせは、毎回通常の上限で数える', async () => {
+    for (let i = 0; i < PER_KEY_LIMIT_PER_MINUTE; i++) {
+      await guard('enforce', CLIENT, new MemoryLookupCounter()).consume();
+    }
+    await expect(guard('enforce', CLIENT, new MemoryLookupCounter()).consume()).rejects.toBeInstanceOf(
+      TooManyRequestsError
+    );
+  });
+
+  it('集計に、KVのキーごとの最大と、重複の件数・重複の上限を超えた件数を出す', async () => {
+    const log = vi.mocked(console.log);
+    await guard('log').consumeCacheRead('pair-a');
+    await guard('log').consumeCacheRead('pair-b');
+    for (let i = 0; i < KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 3; i++) {
+      await guard('log').consumeCacheRead('pair-a');
+    }
+    for (let i = 0; i < DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 2; i++) {
+      await guard('log', CLIENT, new MemoryLookupCounter()).consume('pair-a');
+    }
+    vi.advanceTimersByTime(60 * 1000);
+    await guard('log', OTHER).consume();
+    expect(log.mock.calls[0][0]).toMatchObject({
+      kvLookups: KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 5,
+      kvTopKeyPerMinute: 2,
+      kvDuplicates: KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 3,
+      kvDuplicateOverLimit: 3,
+      lookups: DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 2,
+      topKeyPerMinute: 1,
+      duplicateLookups: DUPLICATE_PER_KEY_LIMIT_PER_MINUTE + 1,
+      duplicateOverLimit: 1,
+      overLimit: 0,
     });
   });
 });

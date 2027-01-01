@@ -6,6 +6,8 @@
  * - D1へ問い合わせる検索（KVにも無かった組1件につき1）
  * 1リクエストに複数の組があれば、それぞれの段階へ進んだ組の数だけ数える。
  * isolateメモリに当たった検索は数えない。
+ * 同じキーから同じ組への検索は、1つの窓の中では最初の1件だけを通常の上限で数え、
+ * 2件目以降（メモリに載る前に重なったリクエストなど）は重複として別の上限で数える。
  *
  * 上限は2種類ある。
  * - 利用者ごとの上限（キーは接続元アドレスから決める。下記。IPv6 は /64 と /48 の2段）
@@ -14,7 +16,8 @@
  *
  * 動作はそれぞれの設定で切り替える。どちらも既定は "log"（数えて記録するだけで止めない）。
  * - RATE_LIMIT_MODE: 利用者ごとの上限。"log" / "enforce" / "off"
- * - RATE_LIMIT_ISOLATE_MODE: isolate ごとの上限。"log" / "enforce" / "off"
+ * - RATE_LIMIT_ISOLATE_MODE: isolate ごとの上限。"log" / "enforce" / "off"。
+ *   止める判断に使うのはD1への問い合わせの上限だけで、KVの読み取りは数えて記録するだけ
  *
  * 制限の仕組み自体が失敗したときは止めない。
  */
@@ -196,15 +199,61 @@ class MemoryWindowCounter {
 /** キーを覚えられなかった件数（集計用） */
 let untrackedSinceFlush = 0;
 
+/** 1件数え、この窓での件数を返す（キーを覚えられないときは null） */
+function countHit(counter: MemoryWindowCounter, key: string, now: number): number | null {
+  const count = counter.hit(key, now);
+  if (count === null) untrackedSinceFlush += 1;
+  return count;
+}
+
 /** 上限内なら true */
 function withinLimit(counter: MemoryWindowCounter, key: string, limit: number, now: number) {
-  const count = counter.hit(key, now);
-  if (count === null) {
-    untrackedSinceFlush += 1;
-    return true;
-  }
-  return count <= limit;
+  const count = countHit(counter, key, now);
+  return count === null || count <= limit;
 }
+
+// ========================================
+// 同じキー×同じ組の重複
+// ========================================
+
+/** 1つの窓で覚える「キー×組」の数の上限 */
+const SEEN_MAX_ENTRIES = 10000;
+
+/**
+ * 1つの窓の中で、通常の上限を通ったキー×組を覚える
+ *
+ * 上限で止めた検索は覚えない（次も通常の上限で数える）。
+ * 覚えきれないときは「初めて」として扱い、通常の上限で数える。
+ */
+class SeenPairs {
+  private windowStart = 0;
+  private readonly seen = new Set<string>();
+
+  /** 同じ窓ですでに通っていれば true */
+  has(key: string, pair: string, now: number): boolean {
+    if (now - this.windowStart >= WINDOW_MS) {
+      this.windowStart = now;
+      this.seen.clear();
+    }
+    return this.seen.has(`${key}\n${pair}`);
+  }
+
+  add(key: string, pair: string): void {
+    if (this.seen.size < SEEN_MAX_ENTRIES) this.seen.add(`${key}\n${pair}`);
+  }
+
+  delete(key: string, pair: string): void {
+    this.seen.delete(`${key}\n${pair}`);
+  }
+
+  reset(): void {
+    this.windowStart = 0;
+    this.seen.clear();
+  }
+}
+
+const kvSeenPairs = new SeenPairs();
+const lookupSeenPairs = new SeenPairs();
 
 // ========================================
 // 利用者ごとの上限
@@ -218,6 +267,13 @@ export const PER_PREFIX_LIMIT_PER_MINUTE = 40;
 export const KV_PER_KEY_LIMIT_PER_MINUTE = 120;
 /** KVの読み取り: IPv6 /48 ごとの1分あたりの件数 */
 export const KV_PER_PREFIX_LIMIT_PER_MINUTE = 240;
+/**
+ * 同じキー×同じ組の2件目以降（重複）: キーごとの1分あたりの件数（D1への問い合わせ）。
+ * 超えてもその検索だけ止め、キーを止めたままにはしない
+ */
+export const DUPLICATE_PER_KEY_LIMIT_PER_MINUTE = 100;
+/** 同上（KVの読み取り） */
+export const KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE = 200;
 
 /** キーごとの件数を1増やし、上限内なら true を返す（D1への問い合わせのキーごとの上限） */
 export interface LookupCounter {
@@ -246,6 +302,8 @@ const perKeyCounter = new MemoryWindowCounter();
 const perPrefixCounter = new MemoryWindowCounter();
 const kvPerKeyCounter = new MemoryWindowCounter();
 const kvPerPrefixCounter = new MemoryWindowCounter();
+const kvDuplicateCounter = new MemoryWindowCounter();
+const duplicateCounter = new MemoryWindowCounter();
 
 /**
  * isolateメモリの1分固定窓で数える
@@ -304,7 +362,10 @@ function markKeyBlocked(key: string, now: number): void {
 export const ISOLATE_LIMIT_PER_MINUTE = 60;
 /** D1への問い合わせ: isolate ごとの1日（UTC）あたりの件数（同上、アカウント全体の量は抑えない） */
 export const ISOLATE_LIMIT_PER_DAY = 2000;
-/** KVの読み取り: isolate ごとの1分あたりの件数（同上、アカウント全体の量は抑えない） */
+/**
+ * KVの読み取り: isolate ごとの1分あたりの件数の目安（同上、アカウント全体の量は抑えない）。
+ * 数えて記録するだけで、止める判断には使わない
+ */
 export const ISOLATE_KV_LIMIT_PER_MINUTE = 300;
 
 let isolateMinuteStart = 0;
@@ -354,6 +415,11 @@ interface Summary {
   overLimit: number;
   overLimitKeys: Set<string>;
   prefixOverLimit: number;
+  duplicateLookups: number;
+  duplicateOverLimit: number;
+  kvTopKeyPerMinute: number;
+  kvDuplicates: number;
+  kvDuplicateOverLimit: number;
   kvOverLimit: number;
   kvPrefixOverLimit: number;
   blocked: number;
@@ -390,6 +456,11 @@ function newSummary(now: number): Summary {
     overLimit: 0,
     overLimitKeys: new Set(),
     prefixOverLimit: 0,
+    duplicateLookups: 0,
+    duplicateOverLimit: 0,
+    kvTopKeyPerMinute: 0,
+    kvDuplicates: 0,
+    kvDuplicateOverLimit: 0,
     kvOverLimit: 0,
     kvPrefixOverLimit: 0,
     blocked: 0,
@@ -414,6 +485,10 @@ export function resetTimetableLookupLimiterState(): void {
   perPrefixCounter.reset();
   kvPerKeyCounter.reset();
   kvPerPrefixCounter.reset();
+  kvDuplicateCounter.reset();
+  duplicateCounter.reset();
+  kvSeenPairs.reset();
+  lookupSeenPairs.reset();
   blockedUntil.clear();
   isolateMinuteStart = 0;
   isolateMinuteCount = 0;
@@ -466,6 +541,8 @@ function flushSummaryIfDue(
     kvLookupsIpv6: summary.kvBySource.ipv6,
     kvLookupsSharedCloudflare: summary.kvBySource['shared-cloudflare'],
     kvLookupsSharedUnknown: summary.kvBySource['shared-unknown'],
+    kvTopKeyPerMinute: summary.kvTopKeyPerMinute,
+    kvDuplicates: summary.kvDuplicates,
     lookups: summary.lookups,
     lookupsIpv4: summary.bySource.ipv4,
     lookupsIpv6: summary.bySource.ipv6,
@@ -477,8 +554,11 @@ function flushSummaryIfDue(
     overLimit: summary.overLimit,
     overLimitKeys: summary.overLimitKeys.size,
     prefixOverLimit: summary.prefixOverLimit,
+    duplicateLookups: summary.duplicateLookups,
+    duplicateOverLimit: summary.duplicateOverLimit,
     kvOverLimit: summary.kvOverLimit,
     kvPrefixOverLimit: summary.kvPrefixOverLimit,
+    kvDuplicateOverLimit: summary.kvDuplicateOverLimit,
     untrackedLookups: untrackedSinceFlush,
     blocked: summary.blocked,
     blockedBeforeLookup: summary.blockedBeforeLookup,
@@ -503,10 +583,12 @@ function flushSummaryIfDue(
  *
  * - precheck(): キャッシュ外の検索に入る前に呼ぶ。D1への問い合わせのキーごとの上限を
  *   超えているキーを止める（enforce 時）。数えはしない
- * - consumeCacheRead(): KVを読む直前に呼ぶ。precheck に加えて、KVの読み取りを1件数え、
- *   上限を超えたら止める（enforce 時）
- * - consume(): D1へ問い合わせる直前に呼ぶ。1件数え、上限を超えたら止める（enforce 時）。
+ * - consumeCacheRead(pair): KVを読む直前に呼ぶ。precheck に加えて、KVの読み取りを1件数え、
+ *   キーごと・/48・重複の上限を超えたら止める（enforce 時）。isolate ごとの件数は記録するだけ
+ * - consume(pair): D1へ問い合わせる直前に呼ぶ。1件数え、上限を超えたら止める（enforce 時）。
  *   isolate ごとのD1の上限はここでだけ見る（KVやメモリに当たる組は止めない）
+ * pair は組を表す文字列。同じキー×同じ組の2件目以降は重複として別の上限で数え、
+ * キーごと・/48・isolate ごとの上限には入れない。省略した場合は毎回初めてとして数える
  */
 export class TimetableLookupGuard {
   private counted = false;
@@ -542,7 +624,7 @@ export class TimetableLookupGuard {
     throw new TooManyRequestsError();
   }
 
-  async consumeCacheRead(): Promise<void> {
+  async consumeCacheRead(pair?: string): Promise<void> {
     await this.precheck();
     if (this.disabled) return;
     const now = Date.now();
@@ -552,50 +634,80 @@ export class TimetableLookupGuard {
 
     if (this.mode !== 'off') {
       let over = false;
-      if (!withinLimit(kvPerKeyCounter, this.client.key, KV_PER_KEY_LIMIT_PER_MINUTE, now)) {
-        current.kvOverLimit += 1;
-        over = true;
-      }
-      const prefixKey = this.client.prefixKey;
-      if (
-        prefixKey &&
-        !withinLimit(kvPerPrefixCounter, prefixKey, KV_PER_PREFIX_LIMIT_PER_MINUTE, now)
-      ) {
-        current.kvPrefixOverLimit += 1;
-        over = true;
+      const duplicate = pair !== undefined && kvSeenPairs.has(this.client.key, pair, now);
+      if (duplicate) {
+        current.kvDuplicates += 1;
+        if (!withinLimit(kvDuplicateCounter, this.client.key, KV_DUPLICATE_PER_KEY_LIMIT_PER_MINUTE, now)) {
+          current.kvDuplicateOverLimit += 1;
+          over = true;
+        }
+      } else {
+        const count = countHit(kvPerKeyCounter, this.client.key, now);
+        if (count !== null && count > current.kvTopKeyPerMinute) current.kvTopKeyPerMinute = count;
+        if (count !== null && count > KV_PER_KEY_LIMIT_PER_MINUTE) {
+          current.kvOverLimit += 1;
+          over = true;
+        }
+        const prefixKey = this.client.prefixKey;
+        if (
+          prefixKey &&
+          !withinLimit(kvPerPrefixCounter, prefixKey, KV_PER_PREFIX_LIMIT_PER_MINUTE, now)
+        ) {
+          current.kvPrefixOverLimit += 1;
+          over = true;
+        }
       }
       if (over && this.mode === 'enforce') {
         current.blockedBeforeLookup += 1;
         current.blocked += 1;
         throw new TooManyRequestsError();
       }
+      if (pair !== undefined && !duplicate) kvSeenPairs.add(this.client.key, pair);
     }
 
+    // isolate ごとのKVの読み取りは記録するだけ（止めると、KVから返せる組まで止まるため）
     if (this.isolateMode !== 'off') {
       rollIsolateWindows(now);
-      if (isolateKvMinuteCount >= ISOLATE_KV_LIMIT_PER_MINUTE) {
-        current.isolateKvOverLimit += 1;
-        if (this.isolateMode === 'enforce') {
-          current.blockedBeforeLookup += 1;
-          current.isolateBlocked += 1;
-          throw new TooManyRequestsError();
-        }
-      }
       isolateKvMinuteCount += 1;
+      if (isolateKvMinuteCount > ISOLATE_KV_LIMIT_PER_MINUTE) current.isolateKvOverLimit += 1;
       if (isolateKvMinuteCount > current.isolateKvTopPerMinute) {
         current.isolateKvTopPerMinute = isolateKvMinuteCount;
       }
     }
   }
 
-  async consume(): Promise<void> {
+  async consume(pair?: string): Promise<void> {
     if (this.disabled) return;
     const now = Date.now();
     const current = this.begin(now);
     current.lookups += 1;
     current.bySource[this.client.source] += 1;
     addBounded(current.keys, this.client.key);
+
+    if (pair !== undefined && lookupSeenPairs.has(this.client.key, pair, now)) {
+      // 重複は別の上限で数える（isolate ごとの上限には入れない）。
+      // 超えてもこの問い合わせだけ止め、キーを止めたままにはしない
+      current.duplicateLookups += 1;
+      if (
+        this.mode !== 'off' &&
+        !withinLimit(duplicateCounter, this.client.key, DUPLICATE_PER_KEY_LIMIT_PER_MINUTE, now)
+      ) {
+        current.duplicateOverLimit += 1;
+        if (this.mode === 'enforce') {
+          current.blocked += 1;
+          throw new TooManyRequestsError();
+        }
+      }
+      return;
+    }
+
     recordMinuteCount(current, this.client.key, now);
+    // 応答を待つ間に同じ組が重なっても重複として扱えるよう、先に覚えておく（止めたら消す）
+    if (pair !== undefined) lookupSeenPairs.add(this.client.key, pair);
+    const refuse = (): never => {
+      if (pair !== undefined) lookupSeenPairs.delete(this.client.key, pair);
+      throw new TooManyRequestsError();
+    };
 
     if (this.mode !== 'off') {
       let keyWithinLimit = true;
@@ -620,7 +732,7 @@ export class TimetableLookupGuard {
       }
       if (over && this.mode === 'enforce') {
         current.blocked += 1;
-        throw new TooManyRequestsError();
+        refuse();
       }
     }
 
@@ -632,7 +744,7 @@ export class TimetableLookupGuard {
         current.isolateOverLimit += 1;
         if (this.isolateMode === 'enforce') {
           current.isolateBlocked += 1;
-          throw new TooManyRequestsError();
+          refuse();
         }
       }
       isolateMinuteCount += 1;
