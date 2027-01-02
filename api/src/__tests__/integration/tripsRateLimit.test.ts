@@ -4,6 +4,7 @@ import { clearTimetableMemoryCache } from '@/infrastructure/persistence/queries/
 import { clearKnownStopIdsCache } from '@/infrastructure/persistence/queries/KnownStopIds';
 import { resetTimetableLookupLimiterState } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import { ServiceFactory } from '@/infrastructure/di/ServiceFactory';
+import { FindTripsQuery } from '@/infrastructure/persistence/queries/FindTripsQuery';
 import type { Env } from '@/types';
 
 /**
@@ -23,15 +24,23 @@ describe('時刻表のキャッシュ外検索の回数制限（Workerエント�
     },
   ];
 
-  const makeEnv = (mode: string | undefined, success: boolean) => {
+  let d1Lookups: ReturnType<typeof vi.fn>;
+
+  const makeEnv = (
+    mode: string | undefined,
+    success: boolean,
+    { kvHit = false, counter }: { kvHit?: boolean; counter?: string } = {}
+  ) => {
     const limit = vi.fn(async () => ({ success }));
-    const kvGet = vi.fn(async () => cachedTimetable);
+    const kvGet = vi.fn(async () => (kvHit ? cachedTimetable : null));
     const env = {
       GTFS_STATIC_URL: 'https://example.com/static',
       GTFS_REALTIME_URL: 'https://example.com/realtime',
       DB: {} as D1Database,
-      GTFS_CACHE: { get: kvGet, put: vi.fn() } as unknown as KVNamespace,
+      GTFS_CACHE: { get: kvGet, put: vi.fn(async () => {}) } as unknown as KVNamespace,
+      CACHE_WRITE_DISABLED: 'true',
       RATE_LIMIT_MODE: mode,
+      RATE_LIMIT_COUNTER: counter,
       TIMETABLE_RATE_LIMITER: { limit } as RateLimit,
     } as unknown as Env;
     return { env, limit, kvGet };
@@ -52,6 +61,10 @@ describe('時刻表のキャッシュ外検索の回数制限（Workerエント�
     resetTimetableLookupLimiterState();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(FindTripsQuery.prototype, 'findByStopsAndDate').mockImplementation(
+      (async () => []) as never
+    );
+    d1Lookups = vi.mocked(FindTripsQuery.prototype.findByStopsAndDate) as never;
     // リアルタイムは対象外（時刻表のみで返す）
     vi.spyOn(ServiceFactory.prototype, 'getRealtimeRepository').mockReturnValue({
       getTripUpdatesForTrips: async () => new Map(),
@@ -65,15 +78,19 @@ describe('時刻表のキャッシュ外検索の回数制限（Workerエント�
     vi.restoreAllMocks();
   });
 
-  it('enforce で上限を超えたキャッシュ外の検索は429を返し、KVを読まない', async () => {
+  it('enforce で上限を超えたD1への問い合わせは429を返し、以後はKVも読まない', async () => {
     const { env, limit, kvGet } = makeEnv('enforce', false);
 
     const res = await getTrips(env, '203.0.113.7');
 
     expect(res.status).toBe(429);
     expect(res.headers.get('Retry-After')).toBe('60');
-    expect(limit).toHaveBeenCalledWith({ key: '203.0.113.7' });
-    expect(kvGet).not.toHaveBeenCalled();
+    expect(limit).toHaveBeenCalledWith({ key: 'v4:203.0.113.7' });
+    expect(d1Lookups).not.toHaveBeenCalled();
+
+    const kvReads = kvGet.mock.calls.length;
+    expect((await getTrips(env, '203.0.113.7')).status).toBe(429);
+    expect(kvGet.mock.calls.length).toBe(kvReads);
   });
 
   it('既定（log）では上限を超えても200を返す', async () => {
@@ -83,23 +100,32 @@ describe('時刻表のキャッシュ外検索の回数制限（Workerエント�
 
     expect(res.status).toBe(200);
     expect(limit).toHaveBeenCalledOnce();
+    expect(d1Lookups).toHaveBeenCalledOnce();
   });
 
-  it('enforce でも、利用者を区別できないリクエストは数えずに通す', async () => {
+  it('接続元が分からない・Workers の送信元アドレスのリクエストは、それぞれ1つのキーで数える', async () => {
     const { env, limit } = makeEnv('enforce', false);
 
-    expect((await getTrips(env)).status).toBe(200);
-    expect((await getTrips(env, '2a06:98c0:3600::103')).status).toBe(200);
+    expect((await getTrips(env)).status).toBe(429);
+    expect((await getTrips(env, '2a06:98c0:3600::103')).status).toBe(429);
+    expect(limit).toHaveBeenNthCalledWith(1, { key: 'shared:unknown' });
+    expect(limit).toHaveBeenNthCalledWith(2, { key: 'shared:cloudflare' });
+  });
+
+  it('isolateメモリやKVに当たる検索は、D1への問い合わせのバインディングでは数えない', async () => {
+    const { env, limit } = makeEnv('enforce', false, { kvHit: true });
+
+    expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
+    expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
+    expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
+
     expect(limit).not.toHaveBeenCalled();
   });
 
-  it('isolateメモリに当たる検索は数えない', async () => {
-    const { env, limit } = makeEnv('enforce', true);
+  it('RATE_LIMIT_COUNTER=memory ならバインディングを使わない', async () => {
+    const { env, limit } = makeEnv('enforce', false, { counter: 'memory' });
 
     expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
-    expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
-    expect((await getTrips(env, '203.0.113.7')).status).toBe(200);
-
-    expect(limit).toHaveBeenCalledOnce();
+    expect(limit).not.toHaveBeenCalled();
   });
 });

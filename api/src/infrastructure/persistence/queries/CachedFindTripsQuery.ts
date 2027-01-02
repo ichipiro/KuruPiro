@@ -4,12 +4,20 @@ import type { IFindTripsQuery, TripSearchResult } from '@/domain/queries';
 import type { KnownStopsChecker } from './KnownStopIds';
 
 /**
- * キャッシュ外の検索（KV・D1）に進む前の回数確認
+ * キャッシュ外の検索の回数確認
  *
  * 上限を超えて止めるときは例外を投げる。メモリに当たる検索では呼ばない。
  */
 export interface LookupGuard {
-  check(): Promise<void>;
+  /** キャッシュ外の検索に入る前に呼ぶ。上限を超えている間は止める（数えない） */
+  precheck(): Promise<void>;
+  /**
+   * KVを読む直前に呼ぶ。precheck に加えて1件数え、上限を超えたら止める。
+   * pair は組を表す文字列（同じキー×同じ組の2件目以降は重複として別に数える）
+   */
+  consumeCacheRead(pair?: string): Promise<void>;
+  /** D1へ問い合わせる直前に呼ぶ。1件数え、上限を超えたら止める（pair は同上） */
+  consume(pair?: string): Promise<void>;
 }
 
 /**
@@ -138,8 +146,8 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
    *   KV・D1に問い合わせず、メモリにも載せずに空の結果を返す
    *   （判定はD1の応答を待たない。一覧がまだ無いisolateでは判定せずに通す）
    *   （pairs記録も空の結果では行わないので、配信対象にも入らない）。
-   * @param lookupGuard キャッシュ外の検索の回数確認。isolateメモリに無い組を
-   *   KV・D1へ問い合わせる直前に呼ぶ
+   * @param lookupGuard キャッシュ外の検索の回数確認。KVを読む直前に consumeCacheRead、
+   *   D1へ問い合わせる直前に consume を呼ぶ
    */
   constructor(
     private readonly inner: IFindTripsQuery,
@@ -160,7 +168,12 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
       if (!(await this.isKnownPair(originStopId, destinationStopId))) {
         return [];
       }
-      if (this.lookupGuard) await this.lookupGuard.check();
+      if (this.lookupGuard) {
+        await this.lookupGuard.precheck();
+        await this.lookupGuard.consume(
+          this.buildCacheKey(originStopId, destinationStopId, serviceDate)
+        );
+      }
       return this.inner.findByStopsAndDate(originStopId, destinationStopId, serviceDate, weekday);
     }
 
@@ -177,8 +190,8 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
       return [];
     }
 
-    // ここから先はKV・D1を読むので、回数を確認する
-    if (this.lookupGuard) await this.lookupGuard.check();
+    // KVを読む検索として数える。上限を超えている間は、KVも読まずに止める（enforce 時）
+    if (this.lookupGuard) await this.lookupGuard.consumeCacheRead(cacheKey);
 
     // 第2層: KV。読み取り失敗はキャッシュミスとして扱う
     let cached: SerializedTripSearchResult[] | null = null;
@@ -194,6 +207,9 @@ export class CachedFindTripsQuery implements IFindTripsQuery {
       memorySet(cacheKey, cached);
       return restored;
     }
+
+    // ここから先はD1を読むので、1件として数える
+    if (this.lookupGuard) await this.lookupGuard.consume(cacheKey);
 
     const results = await this.inner.findByStopsAndDate(
       originStopId,

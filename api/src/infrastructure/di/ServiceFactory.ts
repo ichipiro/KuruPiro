@@ -1,8 +1,14 @@
 import { FindTripsQuery } from '@/infrastructure/persistence/queries/FindTripsQuery';
 import { CachedFindTripsQuery } from '@/infrastructure/persistence/queries/CachedFindTripsQuery';
 import { D1KnownStopIds } from '@/infrastructure/persistence/queries/KnownStopIds';
-import { createTimetableLookupGuard } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
-import type { ClientKey } from '@/infrastructure/ratelimit/TimetableLookupLimiter';
+import {
+  createTimetableLookupGuard,
+  resolveClientKey,
+} from '@/infrastructure/ratelimit/TimetableLookupLimiter';
+import type {
+  ClientKey,
+  TimetableLookupGuard,
+} from '@/infrastructure/ratelimit/TimetableLookupLimiter';
 import { DrizzleStopRepository } from '@/infrastructure/persistence/repositories/DrizzleStopRepository';
 import { CachedStopNameRepository } from '@/infrastructure/persistence/repositories/CachedStopNameRepository';
 import { DrizzleRouteRepository } from '@/infrastructure/persistence/repositories/DrizzleRouteRepository';
@@ -55,13 +61,31 @@ export class ServiceFactory {
    * @param env Cloudflare Workers の環境変数・バインディング
    * @param ctx 実行コンテキスト。時刻表キャッシュの書き込みを waitUntil に逃がすために使う
    * @param client 利用者を区別するキー。時刻表のキャッシュ外検索の回数制限に使う
-   *   （省略時は「区別できない」扱いで、数えずに通す）
+   *   （省略時は接続元が分からないものとして扱う）
    */
   constructor(
     private readonly env: Env,
     private readonly ctx?: ExecutionContext,
-    private readonly client: ClientKey = { source: 'missing' }
+    private readonly client: ClientKey = resolveClientKey(new Headers())
   ) {}
+
+  private lookupGuard?: TimetableLookupGuard;
+
+  /** キャッシュ外の検索の回数確認（時刻表と経由地の停車順序で共有する） */
+  private getLookupGuard(): TimetableLookupGuard {
+    if (!this.lookupGuard) {
+      this.lookupGuard = createTimetableLookupGuard(
+        {
+          mode: this.env.RATE_LIMIT_MODE,
+          isolateMode: this.env.RATE_LIMIT_ISOLATE_MODE,
+          counter: this.env.RATE_LIMIT_COUNTER,
+          binding: this.env.TIMETABLE_RATE_LIMITER,
+        },
+        this.client
+      );
+    }
+    return this.lookupGuard;
+  }
 
   // ========================================
   // リポジトリの取得
@@ -96,7 +120,8 @@ export class ServiceFactory {
     if (!this.stopTimeRepo) {
       // 経由地フィルタの停車順序はisolateメモリでキャッシュし、同じ組をD1へ問い合わせ直さない
       this.stopTimeRepo = new CachedStopTimeRepository(
-        new DrizzleStopTimeRepository(this.env.DB)
+        new DrizzleStopTimeRepository(this.env.DB),
+        this.getLookupGuard()
       );
     }
     return this.stopTimeRepo;
@@ -135,11 +160,7 @@ export class ServiceFactory {
         this.ctx,
         this.env.CACHE_WRITE_DISABLED === 'true',
         new D1KnownStopIds(this.env.DB, this.ctx),
-        createTimetableLookupGuard(
-          this.env.RATE_LIMIT_MODE,
-          this.env.TIMETABLE_RATE_LIMITER,
-          this.client
-        )
+        this.getLookupGuard()
       );
     }
     return this.findTripsQuery;

@@ -1,6 +1,7 @@
 import type { IStopTimeRepository } from '@/domain/repositories';
 import type { StopTime } from '@/domain/entities/StopTime';
 import { StopId, TripId } from '@/domain/value-objects/identifiers';
+import type { LookupGuard } from '@/infrastructure/persistence/queries/CachedFindTripsQuery';
 
 /**
  * isolateメモリ上の停車順序キャッシュの保持時間（ミリ秒）: 1時間
@@ -66,7 +67,14 @@ function memorySet(key: string, sequence: number | null): void {
  * それ以外のメソッドはそのまま委譲する。
  */
 export class CachedStopTimeRepository implements IStopTimeRepository {
-  constructor(private readonly inner: IStopTimeRepository) {}
+  /**
+   * @param lookupGuard キャッシュ外の検索の回数確認。停車順序をD1へ問い合わせるとき、
+   *   時刻表の検索と同じ仕組みで1件として数える
+   */
+  constructor(
+    private readonly inner: IStopTimeRepository,
+    private readonly lookupGuard?: LookupGuard
+  ) {}
 
   findByTripId(tripId: TripId): Promise<StopTime[]> {
     return this.inner.findByTripId(tripId);
@@ -109,6 +117,11 @@ export class CachedStopTimeRepository implements IStopTimeRepository {
 
     if (missingTrips.size === 0) {
       return result;
+    }
+
+    if (this.lookupGuard) {
+      await this.lookupGuard.precheck();
+      await this.lookupGuard.consume();
     }
 
     // メモリに無い組を含むトリップ×停留所だけを問い合わせ、答えの無い組は「停車しない」として覚える
